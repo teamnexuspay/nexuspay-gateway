@@ -4,10 +4,11 @@
 // operator (and the FXPs) talk to.
 //
 //	M2  POST /v1/iso20022/pacs008                     Source IPS → gateway → SubmitPayment
+//	    POST /v1/iso20022/acmt023                     Source IPS → SubmitLookup (proxy / account)
 //	    GET  /v1/quotes                               Source IPS (for its PSP) → CreateQuotes
 //	    GET  /v1/fee-formulas/destination-agent-fee/{country}/{currency}
 //	M8  POST /v1/rates, DELETE /v1/rates              FXP → PublishRate / WithdrawRate
-//	M2  pacs.002 and admi.002 back to the Source IPS  from chaincode events (role "source")
+//	M2  pacs.002, acmt.024, admi.002 to the Source IPS from chaincode events (role "source")
 //	    PAYMENT_COMPLETED to the FXP                  from chaincode events (spec 11.11)
 //
 // It shares nothing with the destination module except package core: the two meet only on the
@@ -41,38 +42,23 @@ type Module struct {
 // Routes registers the module's endpoints.
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/iso20022/pacs008", m.Dir.Require(m.pacs008, core.RoleSource))
+	mux.HandleFunc("POST /v1/iso20022/acmt023", m.Dir.Require(m.acmt023, core.RoleSource))
 	mux.HandleFunc("GET /v1/quotes", m.Dir.Require(m.quotes, core.RoleSource))
 	mux.HandleFunc("GET /v1/fee-formulas/destination-agent-fee/{country}/{currency}", m.Dir.Require(m.feeFormula, core.RoleSource))
 	mux.HandleFunc("POST /v1/rates", m.Dir.Require(m.publishRate, core.RoleFXP))
 	mux.HandleFunc("DELETE /v1/rates", m.Dir.Require(m.withdrawRate, core.RoleFXP))
 }
 
-// pacs008 takes the Source IPS's payment. The XML is schema-checked here (400 if invalid, so a
-// malformed message never reaches the ledger); the business rules run in the chaincode, and
-// 202 is returned once the transaction is committed. The outcome comes back as pacs.002 (or
-// admi.002) on the IPS's own endpoint.
+// pacs008 takes the Source IPS's payment and acmt023 its proxy or account lookup. The XML is
+// schema-checked here (400 if invalid, so a malformed message never reaches the ledger); the
+// rules run in the chaincode, and 202 is returned once the transaction is committed. The outcome
+// comes back on the IPS's own endpoint: pacs.002 or acmt.024 (admi.002 for a technical failure).
 func (m *Module) pacs008(w http.ResponseWriter, r *http.Request) {
-	b, ok := core.ReadXML(w, r)
-	if !ok {
-		return
-	}
-	root, err := xsd.Validate(xsd.Pacs008In, b)
-	if err != nil {
-		core.APIError(w, http.StatusBadRequest, "TE001", "INVALID_REQUEST", err.Error())
-		return
-	}
-	ref := iso.ReadPacs008(root).MsgID
-	if _, err := m.L.Submit(r.Context(), core.Caller(r).MSP, "SubmitPayment", nil,
-		map[string][]byte{model.TransientKey("pacs.008"): b}); err != nil {
-		if core.IsInvalid(err) || core.IsForbidden(err) {
-			core.LedgerError(w, err)
-			return
-		}
-		m.Log.Error("SubmitPayment failed", "msgId", ref, "err", err)
-		core.APIError(w, http.StatusServiceUnavailable, "TE099", "SERVICE_UNAVAILABLE", "the ledger is unavailable; send again (Message IDs are deduplicated)")
-		return
-	}
-	core.Accepted(w, ref)
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Pacs008In, "SubmitPayment", "pacs.008")
+}
+
+func (m *Module) acmt023(w http.ResponseWriter, r *http.Request) {
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Acmt023In, "SubmitLookup", "acmt.023")
 }
 
 // QuoteView is one quote in the Quotes API shape (spec 11.8.3).

@@ -1,1 +1,1 @@
-{"countryCode": "SG", "agent": {"bic": "DSTPSGSGXXX"}, "name": "Destination PSP", "active": true}
+{"countryCode": "SG", "agent": {"bic": "DSTPSGSGXXX"}, "name": "Destination PSP", "active": true, "accountResolution": true}

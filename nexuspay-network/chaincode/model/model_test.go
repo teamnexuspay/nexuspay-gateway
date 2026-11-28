@@ -403,6 +403,11 @@ func TestStatusRules(t *testing.T) {
 	if pd.Reason != "FF02" {
 		t.Fatalf("PDNG on HIGH: %+v", pd)
 	}
+	// The correlated, broken pacs.002 also ends the payment for the source: RJCT DS28.
+	if rj := iso.ReadPacs002(w.outbound(deIPS, only(t, pd.Event, "pacs.002", deIPS), xsd.Pacs002Out)); rj.Status != "RJCT" || rj.Reason != "DS28" {
+		t.Fatalf("%+v", rj)
+	}
+	only(t, pd.Event, "admi.002", sgIPS)
 	wrongMsg := w.status(5*time.Second, "20261128NXPS08100000001NXGWSGSGXXXX", "20261128NXPS02100000001DIPSSGSGXXXX", "20261128NXPS02100000004DIPSSGSGXXXX")
 	if wrongMsg.Reason != "AG09" {
 		t.Fatalf("%+v", wrongMsg)

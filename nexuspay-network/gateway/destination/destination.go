@@ -5,6 +5,7 @@
 //
 //	M4  transformed pacs.008 to the Destination IPS          from chaincode events (role "destination")
 //	M4  POST /v1/iso20022/pacs002                            Destination IPS → RecordStatus
+//	M4  acmt.023 to the Destination IPS; POST /v1/iso20022/acmt024 → RecordLookupReport
 //	M4  camt.056 (DS24) on timeout, leg-5 pacs.002 ACCC       from chaincode events
 //	    the window timer: ExpireDue every second (hub identity)
 //
@@ -21,7 +22,6 @@ import (
 
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/chaincode/model"
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/gateway/core"
-	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/nexus/iso"
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/nexus/xsd"
 )
 
@@ -40,33 +40,18 @@ type Module struct {
 // Routes registers the module's endpoints.
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/iso20022/pacs002", m.Dir.Require(m.pacs002, core.RoleDestination))
+	mux.HandleFunc("POST /v1/iso20022/acmt024", m.Dir.Require(m.acmt024, core.RoleDestination))
 }
 
-// pacs002 takes the Destination IPS's answer to a pacs.008 this gateway delivered. The chaincode
-// matches it to the payment, applies first-response-wins and the 60-second rule, and releases
-// the pacs.002 to the source side.
+// pacs002 takes the Destination IPS's answer to a pacs.008 this gateway delivered, and acmt024
+// its answer to an acmt.023. The chaincode matches each to its request (first response wins,
+// the 60-second rule) and releases the result to the source side.
 func (m *Module) pacs002(w http.ResponseWriter, r *http.Request) {
-	b, ok := core.ReadXML(w, r)
-	if !ok {
-		return
-	}
-	root, err := xsd.Validate(xsd.Pacs002In, b)
-	if err != nil {
-		core.APIError(w, http.StatusBadRequest, "TE001", "INVALID_REQUEST", err.Error())
-		return
-	}
-	ref := iso.ReadPacs002(root).MsgID
-	if _, err := m.L.Submit(r.Context(), core.Caller(r).MSP, "RecordStatus", nil,
-		map[string][]byte{model.TransientKey("pacs.002"): b}); err != nil {
-		if core.IsInvalid(err) || core.IsForbidden(err) {
-			core.LedgerError(w, err)
-			return
-		}
-		m.Log.Error("RecordStatus failed", "msgId", ref, "err", err)
-		core.APIError(w, http.StatusServiceUnavailable, "TE099", "SERVICE_UNAVAILABLE", "the ledger is unavailable; send again")
-		return
-	}
-	core.Accepted(w, ref)
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Pacs002In, "RecordStatus", "pacs.002")
+}
+
+func (m *Module) acmt024(w http.ResponseWriter, r *http.Request) {
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Acmt024In, "RecordLookupReport", "acmt.024")
 }
 
 // Run follows the chaincode events and, if HubMSP is set, runs the window timer.
