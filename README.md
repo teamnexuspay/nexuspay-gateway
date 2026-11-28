@@ -1,3 +1,2 @@
-# PSP
-Payment Service Provider (for Source and Destination)
-This repo will be removed
+# nexuspay-gateway
+Offers Hyperledger Fabric chaincode integration gateway (for Source and Destination)
