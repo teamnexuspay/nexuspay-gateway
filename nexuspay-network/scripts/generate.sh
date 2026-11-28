@@ -13,7 +13,7 @@ done
 
 rm -rf "$OUT/organizations" "$OUT/channel-artifacts"
 mkdir -p "$OUT/channel-artifacts"
-for org in orderer nexuspay sourceips destinationips fxp; do
+for org in orderer nexuspay sourceips destinationips fxp sourcesap destinationsap; do
   echo "crypto material: $org"
   cryptogen generate --config="$HERE/organizations/cryptogen/crypto-config-$org.yaml" --output="$OUT/organizations" >/dev/null
 done

@@ -1,75 +1,151 @@
-# nexuspay-network: the NexusPay ledger network on Drunix
+# nexuspay-network: NexusPay on Drunix
 
-Configuration for the NexusPay network that runs on Drunix (this repository's Hyperledger Fabric fork,
-backwards compatible with Fabric 2.5). Drunix's own code and its `drunix-network/` samples are
-not changed; everything NexusPay-specific is in this folder.
+Everything NexusPay-specific in this repository: the network configuration, the `nexuspay`
+chaincode and the Source and Destination gateways. Drunix's own code and its `drunix-network/`
+samples are not changed.
+
+```mermaid
+flowchart LR
+  SIPS[Source IPS] -- "M2 pacs.008 / quotes" --> SG[Source Gateway]
+  FXP[FX Provider] -- "M8 rates" --> SG
+  SG -- "SubmitPayment, CreateQuotes" --> L[(nexuspay chaincode on Drunix, YugabyteDB state)]
+  DG[Destination Gateway] -- "RecordStatus, ExpireDue every 1 s" --> L
+  L -- "chaincode events" --> SG
+  L -- "chaincode events" --> DG
+  DG -- "M4 pacs.008, camt.056" --> DIPS[Destination IPS]
+  DIPS -- "M4 pacs.002" --> DG
+  SG -- "M2 pacs.002 / admi.002" --> SIPS
+  SG -- "PAYMENT_COMPLETED (signed)" --> FXP
+```
+
+The rules are in the chaincode; the gateways hold no database and no business logic. They check
+the XML against the Nexus schemas, sign ledger transactions with the calling organisation's own
+Fabric identity, and deliver what the chaincode releases. The two gateway modules meet only on the
+ledger, so each can be deployed alone or both in one process.
+
+## Delivery plan
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Payments: quotes, FX, fees, validation, transformation, 60-second window, status reports, FXP notifications | this PR |
+| 2 | Proxy and account lookups (acmt.023 / acmt.024) | next |
+| 3 | Reference data APIs, FXP tier and PSP improvements, rates by IA account, PSPs' own FX | |
+| 4 | Investigations: pacs.028, camt.056 / camt.029, returns; overdue NORM payments | |
+| 5 | Operations reports and feeds (camt.054, transaction lists, track and trace) | |
 
 ## Organisations
 
-| Organisation | MSP ID | Who | Repo | Nodes |
-|---|---|---|---|---|
-| NexusPay orderer | `NexusPayOrdererMSP` | NexusPay Technical Operator | this repo | 3 Raft orderers |
-| NexusPay | `NexusPayMSP` | NexusPay Technical Operator: the hub that receives, checks, converts and routes messages | `nexuspay-hub` | lite peer, committing peer, validation service |
-| Source IPS | `SourceIPSMSP` | Source IPS operator (direct participant) | `source-ips-operator` | same |
-| Destination IPS | `DestinationIPSMSP` | Destination IPS operator (direct participant) | `destination-ips-operator` | same |
-| FX Provider | `FXPMSP` | FX Provider (direct participant) | `fxp` | same |
+| Organisation | MSP ID | Who |
+|---|---|---|
+| NexusPay orderer | `NexusPayOrdererMSP` | Technical operator: 3 Raft orderers |
+| NexusPay | `NexusPayMSP` | Technical operator (the hub): runs the gateways and the timers |
+| Source IPS / Destination IPS | `SourceIPSMSP`, `DestinationIPSMSP` | IPS operators; their PSPs are onboarded under them |
+| FX Provider | `FXPMSP` | Publishes rates, receives payment notifications |
+| Source SAP / Destination SAP | `SourceSAPMSP`, `DestinationSAPMSP` | Settlement Access Providers holding the FXP's accounts |
 
-PSPs and SAPs are indirect participants: they reach NexusPay through their IPS and have no Fabric identity.
+Each peer organisation has Drunix's split peer: `lp0` (lite peer, endorses), `cp0` (committing
+peer) and `vs0` (validation service). Every gateway plays both roles: Source for outgoing
+payments, Destination for incoming ones.
 
-Node names follow Drunix's split peer: `lp0` (lite peer, endorses), `cp0` (committing peer,
-validates and commits) and `vs0` (stateless validation service), e.g. `lp0.sourceips.example`.
+## Chaincode `nexuspay`
 
-## Channel and chaincode
+| Function | Caller | What it does |
+|---|---|---|
+| `Configure` | operator, once | Records the hub organisation |
+| `PutCountry`, `PutFXP`, `PutFXPAccount` | hub | Reference data (one IPS per country) |
+| `PutPSP` | hub or the country's IPS | Onboard a PSP |
+| `PublishRate`, `WithdrawRate` | FXP | Base rate per corridor, exactly 8 decimals |
+| `CreateQuotes` | source IPS | A quote per eligible FXP, valid 600 s, capped to both countries' maximums |
+| `SubmitPayment` | source IPS | pacs.008 in transient field `pacs008`: format rules → admi.002; business rules → pacs.002 RJCT (DUPL, BE19, CURR, AGNT, FF02, DS04, AM09, RC11, AM02, DNOR, CNOR, AG02, AB06); otherwise the transformed pacs.008 for the destination IPS |
+| `RecordStatus` | destination IPS | pacs.002 in transient field `pacs002`: first response wins; PDNG only for NORM; ACWP shown to the source as ACCC; HIGH acceptances get a leg-5 ACCC confirmation |
+| `ExpireDue` | hub (destination gateway, every second) | Past the window: HIGH → camt.056 DS24 to the destination and RJCT AB05 to the source; NORM → flagged overdue |
+| `GetQuote`, `GetFeeFormula`, `GetCountry`, `ListCountries`, `GetPayment`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
 
-- **Channel:** `nexuspay`, all four organisations (profile `NexusPayChannel` in `configtx/configtx.yaml`).
-- **Chaincode:** `nexuspay`, written in Go, source in `nexuspay-hub/chaincode`. It holds payment states,
-  quotes and the 60-second end-to-end rule. On EKS it runs as chaincode-as-a-service (Drunix ships the
-  `ccaas_builder`).
-- **Endorsement policy (full network):** the operator plus the organisation that submits the step:
-  `AND('NexusPayMSP.peer', OR('SourceIPSMSP.peer', 'DestinationIPSMSP.peer', 'FXPMSP.peer'))`.
-- **Block cutting:** `BatchTimeout` is 500 ms (Drunix's sample uses 2 s), so ledger writes fit inside the
-  60-second window.
-- **No personal data on the ledger:** names, accounts and proxies stay in the participants' own
-  databases. The ledger keeps the UETR, the payment state and timestamps, the quote ID and rate,
-  amounts, and hashes of the ISO 20022 messages.
+Deadlines and quote expiry are checked against the transaction timestamp, so every endorser
+reaches the same result. Public state has no personal data (UETR, status, amounts, rate, quote
+ID, agents' IDs); full messages live in the private collection `pdc_<IPS MSP>` of the IPS they
+belong to (members: that IPS and `NexusPayMSP`, see `collections/`). Each transaction emits one
+`nexuspay` event listing the deliveries and notifications it released.
+
+## Gateway APIs (phase 1)
+
+All calls use mTLS; the client certificate's SHA-256 selects the organisation (`clientCertSha256` in
+the config). Errors use the spec's `ErrorApiResponse` (`statusCode` `RJCT`).
+
+| Endpoint | Module | Caller |
+|---|---|---|
+| `POST /v1/iso20022/pacs008` → 202 | source | Source IPS. 400 if the XML fails the schema; the outcome arrives as pacs.002 or admi.002 |
+| `GET /v1/quotes?…&finInstIdType=BICFI&finInstId=…` | source | Source IPS for its PSP |
+| `GET /v1/fee-formulas/destination-agent-fee/{country}/{currency}` | source | Source IPS |
+| `POST /v1/rates`, `DELETE /v1/rates` (JSON corridor body) | source | FXP |
+| `POST /v1/iso20022/pacs002` → 202 | destination | Destination IPS |
+| `POST /v1/iso20022/admi002`, `GET /v1/countries[/{code}]`, `GET /v1/connectivity/heartbeat` | both | participants |
+
+Outgoing: ISO 20022 messages go to `<endpoint>/iso20022/<pacs002|pacs008|camt056|admi002>` on the
+IPS, retried on network errors and 5xx (receivers deduplicate by Message ID). FXPs get
+`PAYMENT_COMPLETED` at `<endpoint>/v1/nexus/payment-notifications`, signed with HMAC-SHA256
+(RFC 9421) and an RFC 9530 `Content-Digest`. Events are read with a file checkpoint, so a restart
+resumes where it stopped (at-least-once delivery).
 
 ## Layout
 
 ```text
 nexuspay-network/
-├── configtx/configtx.yaml              # orgs, policies, Raft orderers, NexusPayChannel profile
-├── organizations/cryptogen/            # crypto-config-*.yaml for the orderer org and four peer orgs
-├── scripts/generate.sh                 # crypto material + nexuspay channel genesis block → build/
-├── scripts/testnet.sh                  # phase 1: NexusPay chaincode on Drunix's 2-org test network
-└── build/                              # generated, git-ignored (certificates and private keys)
+├── nexus/xsd, iso, money, ids        # schema validation, ISO 20022 views and builders, amounts, IDs
+├── chaincode/model                   # the rules (tested on an in-memory store)
+├── chaincode/api, chaincode/contract # function dispatch; Fabric adapter
+├── gateway/core                      # config, mTLS identities, delivery, events, in-memory ledger
+├── gateway/source, gateway/destination   # the two modules
+├── gateway/fabric                    # core.Ledger over the Fabric Gateway client
+├── gateway/e2e                       # both modules over HTTPS against the real chaincode logic
+├── cmd/chaincode                     # chaincode (as a service with CHAINCODE_SERVER_ADDRESS)
+├── cmd/gateway, source-gateway, destination-gateway, nexusctl
+├── contracts/xsd, contracts/samples  # Nexus XSDs and sample messages
+├── tools/xsd2json.py                 # compiles the XSDs for nexus/xsd
+├── configtx/, organizations/cryptogen/, collections/, seed/
+├── Dockerfile                        # chaincode image
+├── gateway.Dockerfile                # gateway images (--build-arg GATEWAY=…)
+└── scripts/generate.sh, testnet.sh
 ```
 
-## Phase 1: try the chaincode on the Drunix test network
-
-Drunix's test network has two organisations; Org1 stands in for the Source IPS and Org2 for the
-Destination IPS. Build the Drunix binaries first (see `drunix-network/test-network/README.md`), clone
-`nexuspay-hub` next to this repository, then:
+## Build and test
 
 ```bash
-nexuspay-network/scripts/testnet.sh up       # network + channel "nexuspay"
-nexuspay-network/scripts/testnet.sh deploy   # chaincode "nexuspay" from ../nexuspay-hub/chaincode
-nexuspay-network/scripts/testnet.sh down
+cd nexuspay-network
+go test ./nexus/... ./chaincode/model ./gateway/core ./gateway/e2e   # no network needed
+go mod tidy                     # first time, with network: creates go.sum (commit it)
+go build ./...
 ```
 
-## Phase 2: the full NexusPay network
+## Run
 
 ```bash
+# Drunix test network, YugabyteDB state DB, chaincode as a service
+nexuspay-network/scripts/testnet.sh up
+nexuspay-network/scripts/testnet.sh deploy
+
+# Full network material: six organisations, three Raft orderers
 make configtxgen cryptogen && export PATH=$PWD/build/bin:$PATH
-nexuspay-network/scripts/generate.sh         # build/organizations/ and build/channel-artifacts/nexuspay.block
+nexuspay-network/scripts/generate.sh
+
+# Reference data for the worked example (DE → SG)
+nexusctl -config gateway.json -as NexusPayMSP Configure
+nexusctl -config gateway.json -as NexusPayMSP PutCountry @seed/country-de.json   # and country-sg, fxp, fxp-account-*
+nexusctl -config gateway.json -as SourceIPSMSP PutPSP @seed/psp-de.json
+nexusctl -config gateway.json -as FXPMSP PublishRate @seed/rate-de-sg.json
+
+# A gateway (see gateway/gateway.example.json)
+gateway -config gateway.json
 ```
 
-This generates the certificates for all five organisations and the `nexuspay` channel genesis block
-(checked: four application orgs, three Raft consenters). `cryptogen` is for development only; in
-production each organisation runs its own Fabric CA and keeps its keys (on AWS, in Secrets Manager or
-an HSM). Running the nodes (Docker Compose locally, Kubernetes manifests for EKS) is the next step.
+Deploy the chaincode with the collections in `collections/collections_config.json` and the
+endorsement policy `AND('NexusPayMSP.peer', OR('SourceIPSMSP.peer', 'DestinationIPSMSP.peer', 'FXPMSP.peer'))`.
+The gateway must connect to a `NexusPayMSP` peer (a member of every collection). `cryptogen` is for
+development only; in production each organisation runs its own Fabric CA, and the gateway's copies of
+the organisations' keys come from AWS Secrets Manager or an HSM.
 
 ## On AWS
 
 Amazon Managed Blockchain no longer accepts new customers, so the network is self-managed on EKS:
-the orderers and each organisation's peers as Kubernetes workloads, chaincode as a service, and
-the Drunix images from this repository's GHCR workflow (or copied to ECR).
+orderers and peers as workloads, YugabyteDB as the state database, the chaincode as a service, and the
+gateway images in ECR.
