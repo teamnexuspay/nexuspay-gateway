@@ -75,7 +75,15 @@ type Payment struct {
 	ReceivedAt         time.Time `json:"receivedAt"`
 	Deadline           time.Time `json:"deadline"`
 	Overdue            bool      `json:"overdue,omitempty"`
-	History            []Step    `json:"history"`
+	// Investigation (spec 11.4.4): pacs.028 chasing, Service Desk tickets, camt.029 outcome.
+	InvestigateAt  time.Time `json:"nextInvestigation,omitempty"`
+	StatusRequests int       `json:"statusRequestsSent,omitempty"`
+	Tickets        []string  `json:"tickets,omitempty"`
+	Cancellation   string    `json:"cancellation,omitempty"` // camt.029 Sts/Conf: CNCL, RJCR, PDCR
+	// Returns (spec 11.4.4): a return is a new pacs.008 (LclInstrm RTR) linked to the original.
+	ReturnOf string   `json:"returnOf,omitempty"`
+	Returns  []string `json:"returns,omitempty"`
+	History  []Step   `json:"history"`
 }
 
 func (p *Payment) step(s Status, at time.Time, reason, msgID string, data []byte) {
@@ -102,6 +110,8 @@ const (
 	transientPacs002 = "pacs002"
 	transientAcmt023 = "acmt023"
 	transientAcmt024 = "acmt024"
+	transientPacs028 = "pacs028"
+	transientCamt029 = "camt029"
 	statusTechnical  = "TECHNICAL_REJECT"
 )
 
@@ -114,6 +124,10 @@ func TransientKey(kind string) string {
 		return transientAcmt023
 	case "acmt.024":
 		return transientAcmt024
+	case "pacs.028":
+		return transientPacs028
+	case "camt.029":
+		return transientCamt029
 	}
 	return transientPacs008
 }
@@ -361,11 +375,14 @@ func SubmitPayment(c *Ctx) (Result, error) {
 		AcceptedAt: accepted, ReceivedAt: c.Now, Deadline: deadline}
 	pay.History = append(pay.History, Step{Status: "RECEIVED", At: c.Now, MsgID: p.MsgID, Hash: hash(data)})
 	pay.step(Forwarded, c.Now, "", destID, outXML)
+	pay.InvestigateAt = c.Now.Add(InvestigationStart)
 
 	for _, w := range []func() error{
+		func() error { return c.linkReturn(p, &pay, src, dst) },
 		func() error { return c.keepIn(src.IPSMSP, p.MsgID, data) },
 		func() error { return c.out(ev, dst.IPSMSP, "destination", "pacs.008", destID, p.UETR, outXML) },
 		func() error { return c.put(c.key("payment", p.UETR), pay) },
+		func() error { return c.S.PutState(investigateKey(c, pay.InvestigateAt, p.UETR), []byte{1}) },
 		func() error { return c.S.PutState(c.key("msgid", mid.Sender, p.MsgID), []byte(p.UETR)) },
 		func() error { return c.S.PutState(deadlineKey(c, deadline, p.UETR), []byte{1}) },
 	} {
@@ -559,6 +576,12 @@ func (c *Ctx) finish(ev *Event, pay *Payment, src, dst Country, txSts, reason st
 	if pay.Status == Accepted && pay.FXP != "" { // no FXP to notify when the PSP did its own FX
 		ev.Notifications = append(ev.Notifications, notification(*pay, c.Now))
 	}
+	if !pay.InvestigateAt.IsZero() {
+		if err := c.S.DelState(investigateKey(c, pay.InvestigateAt, pay.UETR)); err != nil {
+			return err
+		}
+		pay.InvestigateAt = time.Time{}
+	}
 	return c.S.DelState(deadlineKey(c, pay.Deadline, pay.UETR))
 }
 
@@ -628,6 +651,9 @@ func ExpireDue(c *Ctx, limit int) (Result, error) {
 	}
 	ev := &Event{Type: "timers.expired", TxID: c.TxID}
 	n := 0
+	// Fabric reads see committed state only, so a payment changed earlier in this transaction
+	// must not be read again here: its investigation waits for the next call.
+	touched := map[string]bool{}
 	for _, kv := range kvs {
 		var pay Payment
 		uetr, at, err := splitDeadline(kv.Key)
@@ -645,6 +671,7 @@ func ExpireDue(c *Ctx, limit int) (Result, error) {
 			}
 			continue
 		}
+		touched[pay.UETR] = true
 		if pay.Priority == "HIGH" {
 			if err := c.expire(ev, &pay); err != nil {
 				return Result{}, err
@@ -660,6 +687,32 @@ func ExpireDue(c *Ctx, limit int) (Result, error) {
 			}
 		}
 		n++
+	}
+	// Investigations of payments without a final status: pacs.028 and tickets.
+	if n < limit {
+		ikvs, err := c.S.ByPartialKey("invest", nil, limit-n)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, kv := range ikvs {
+			uetr, at, err := splitIndex(kv.Key, "invest")
+			if err != nil {
+				return Result{}, err
+			}
+			if at.After(c.Now) {
+				break
+			}
+			if touched[uetr] {
+				continue
+			}
+			if err := c.S.DelState(kv.Key); err != nil {
+				return Result{}, err
+			}
+			if err := c.investigate(ev, uetr); err != nil {
+				return Result{}, err
+			}
+			n++
+		}
 	}
 	// Lookups nobody answered in time: negative acmt.024, NORR.
 	if n < limit {

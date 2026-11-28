@@ -235,6 +235,26 @@ func (NexusPay) FeesAndAmounts(ctx contractapi.TransactionContextInterface, requ
 	return run(ctx, "FeesAndAmounts", requestJSON)
 }
 
+// RequestStatus answers the source pacs.028 from the transient field "pacs028".
+func (NexusPay) RequestStatus(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "RequestStatus")
+}
+
+// RecordResolution takes the destination camt.029 from the transient field "camt029".
+func (NexusPay) RecordResolution(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "RecordResolution")
+}
+
+// GetReturnTrace returns a payment with its original or returns.
+func (NexusPay) GetReturnTrace(ctx contractapi.TransactionContextInterface, uetr string) (string, error) {
+	return run(ctx, "GetReturnTrace", uetr)
+}
+
+// ListTickets lists Service Desk tickets (all to the hub, its own to an IPS).
+func (NexusPay) ListTickets(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "ListTickets")
+}
+
 // store adapts the Fabric stub to model.Store.
 type store struct{ stub shim.ChaincodeStubInterface }
 

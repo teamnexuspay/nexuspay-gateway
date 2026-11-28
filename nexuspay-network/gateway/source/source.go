@@ -5,6 +5,7 @@
 //
 //	M2  POST /v1/iso20022/pacs008                     Source IPS → gateway → SubmitPayment
 //	    POST /v1/iso20022/acmt023                     Source IPS → SubmitLookup (proxy / account)
+//	    POST /v1/iso20022/pacs028                     Source IPS → RequestStatus (answered with pacs.002)
 //	    GET  /v1/quotes                               Source IPS (for its PSP) → CreateQuotes
 //	    GET  /v1/fee-formulas/destination-agent-fee/{country}/{currency}
 //	    GET  /v1/fees-and-amounts/…                   Source IPS, for a PSP doing its own FX
@@ -45,6 +46,7 @@ type Module struct {
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/iso20022/pacs008", m.Dir.Require(m.pacs008, core.RoleSource))
 	mux.HandleFunc("POST /v1/iso20022/acmt023", m.Dir.Require(m.acmt023, core.RoleSource))
+	mux.HandleFunc("POST /v1/iso20022/pacs028", m.Dir.Require(m.pacs028, core.RoleSource))
 	mux.HandleFunc("GET /v1/quotes", m.Dir.Require(m.quotes, core.RoleSource))
 	mux.HandleFunc("GET /v1/fee-formulas/destination-agent-fee/{country}/{currency}", m.Dir.Require(m.feeFormula, core.RoleSource))
 	mux.HandleFunc("GET /v1/fees-and-amounts/{src}/{srcCcy}/{dst}/{dstCcy}/{amtCcy}/{amount}/{rate}", m.Dir.Require(m.feesAndAmounts, core.RoleSource))
@@ -57,6 +59,11 @@ func (m *Module) Routes(mux *http.ServeMux) {
 // comes back on the IPS's own endpoint: pacs.002 or acmt.024 (admi.002 for a technical failure).
 func (m *Module) pacs008(w http.ResponseWriter, r *http.Request) {
 	core.SubmitISO(w, r, m.L, m.Log, xsd.Pacs008In, "SubmitPayment", "pacs.008")
+}
+
+// pacs028 is the Source IPS's status request: answered with a pacs.002 from the ledger.
+func (m *Module) pacs028(w http.ResponseWriter, r *http.Request) {
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Pacs028In, "RequestStatus", "pacs.028")
 }
 
 func (m *Module) acmt023(w http.ResponseWriter, r *http.Request) {

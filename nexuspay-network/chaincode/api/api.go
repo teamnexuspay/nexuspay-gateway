@@ -25,6 +25,7 @@ var Functions = map[string]bool{
 	"ListRates": false, "WithdrawRateByID": true,
 	"PutAddressTypes": true, "GetAddressTypes": false, "PutSAP": true, "ListInstitutions": false,
 	"PutOwnFXAccount": true, "FeesAndAmounts": false,
+	"RequestStatus": true, "RecordResolution": true, "GetReturnTrace": false, "ListTickets": false,
 	"GetCountry": false, "ListCountries": false, "GetQuote": false, "GetFeeFormula": false,
 	"GetOutbound": false, "GetPayment": false,
 }
@@ -159,6 +160,17 @@ func Invoke(c *model.Ctx, fn string, args []string) ([]byte, *model.Event, error
 		if err = decode(&f); err == nil {
 			out, err = model.FeesAndAmounts(c, f)
 		}
+	case "RequestStatus":
+		out, err = model.RequestStatus(c)
+	case "RecordResolution":
+		out, err = model.RecordResolution(c)
+	case "GetReturnTrace":
+		var s string
+		if s, err = arg(0); err == nil {
+			out, err = model.GetReturnTrace(c, s)
+		}
+	case "ListTickets":
+		out, err = model.ListTickets(c)
 	case "SubmitLookup":
 		out, err = model.SubmitLookup(c)
 	case "RecordLookupReport":
@@ -215,7 +227,8 @@ func Invoke(c *model.Ctx, fn string, args []string) ([]byte, *model.Event, error
 		return nil, nil, err
 	}
 	var ev *model.Event
-	if r, ok := out.(model.Result); ok && r.Event != nil && (len(r.Event.Deliveries) > 0 || len(r.Event.Notifications) > 0 || len(r.Event.Overdue) > 0) {
+	if r, ok := out.(model.Result); ok && r.Event != nil && (len(r.Event.Deliveries) > 0 || len(r.Event.Notifications) > 0 ||
+		len(r.Event.Overdue) > 0 || len(r.Event.Tickets) > 0) {
 		ev = r.Event
 	}
 	if out == nil {

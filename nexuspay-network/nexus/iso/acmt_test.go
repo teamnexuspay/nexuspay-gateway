@@ -103,3 +103,23 @@ func TestAcmt024(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestInvestigationMessages(t *testing.T) {
+	r := ReadPacs028(sampleTree(t, xsd.Pacs028In, "pacs.028.001.06_inbound.xml"))
+	if r.OrgnlUETR != "3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c" || r.MsgID != "20261128NXPS28100000001SIPSDEFFXXXX" {
+		t.Fatalf("%+v", r)
+	}
+	out, err := BuildPacs028(StatusRequest{Now: now, MsgID: "20261128NXPS28100000001NXGWSGSGXXXX", UETR: r.OrgnlUETR, EndToEndID: "E2E-20261128-0001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameXML(t, xsd.Pacs028Out, out, sampleTree(t, xsd.Pacs028Out, "pacs.028.001.06_outbound.xml"))
+	c := ReadCamt029(sampleTree(t, xsd.Camt029In, "camt.029.001.13_inbound.xml"))
+	if c.Confirmation != "CNCL" || c.OrgnlUETR != r.OrgnlUETR || c.ID != "20261128NXCA29100000001DIPSSGSGXXXX" {
+		t.Fatalf("%+v", c)
+	}
+	p := read008(t)
+	if p.LocalInstrument != "" && p.LocalInstrument != "INST" {
+		t.Fatal(p.LocalInstrument)
+	}
+}

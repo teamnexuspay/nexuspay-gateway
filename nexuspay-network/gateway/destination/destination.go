@@ -7,7 +7,9 @@
 //	M4  POST /v1/iso20022/pacs002                            Destination IPS → RecordStatus
 //	M4  acmt.023 to the Destination IPS; POST /v1/iso20022/acmt024 → RecordLookupReport
 //	M4  camt.056 (DS24) on timeout, leg-5 pacs.002 ACCC       from chaincode events
-//	    the window timer: ExpireDue every second (hub identity)
+//	M4  pacs.028 status requests (4 min, then every 6 h up to 30 h) from chaincode events
+//	M4  POST /v1/iso20022/camt029                            Destination IPS → RecordResolution
+//	    the timers: ExpireDue every second (hub identity); Service Desk tickets are logged
 //
 // It shares nothing with the source module except package core.
 package destination
@@ -35,12 +37,16 @@ type Module struct {
 	// least one destination gateway deployment).
 	HubMSP   string
 	Interval time.Duration
+	// Tickets, if set, forwards Service Desk tickets (e.g. to a ticketing system); they are also
+	// logged and kept on the ledger (ListTickets).
+	Tickets func(context.Context, model.Ticket) error
 }
 
 // Routes registers the module's endpoints.
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/iso20022/pacs002", m.Dir.Require(m.pacs002, core.RoleDestination))
 	mux.HandleFunc("POST /v1/iso20022/acmt024", m.Dir.Require(m.acmt024, core.RoleDestination))
+	mux.HandleFunc("POST /v1/iso20022/camt029", m.Dir.Require(m.camt029, core.RoleDestination))
 }
 
 // pacs002 takes the Destination IPS's answer to a pacs.008 this gateway delivered, and acmt024
@@ -48,6 +54,11 @@ func (m *Module) Routes(mux *http.ServeMux) {
 // the 60-second rule) and releases the result to the source side.
 func (m *Module) pacs002(w http.ResponseWriter, r *http.Request) {
 	core.SubmitISO(w, r, m.L, m.Log, xsd.Pacs002In, "RecordStatus", "pacs.002")
+}
+
+// camt029 is the Destination IPS's answer to a camt.056 (CNCL, RJCR or PDCR).
+func (m *Module) camt029(w http.ResponseWriter, r *http.Request) {
+	core.SubmitISO(w, r, m.L, m.Log, xsd.Camt029In, "RecordResolution", "camt.029")
 }
 
 func (m *Module) acmt024(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +108,18 @@ func (m *Module) timer(ctx context.Context) {
 // Handle delivers one event's destination-side messages.
 func (m *Module) Handle(ctx context.Context, ev model.Event) error {
 	for _, u := range ev.Overdue {
-		m.Log.Warn("NORM payment past its window: flagged for investigation", "uetr", u)
+		m.Log.Warn("NORM payment past its window: investigation follows", "uetr", u)
+	}
+	for _, t := range ev.Tickets {
+		if _, served := m.Dir.Org(t.For); !served && m.HubMSP == "" {
+			continue // another gateway's IPS, and this one is not the operator's
+		}
+		if m.Tickets != nil {
+			if err := m.Tickets(ctx, t); err != nil {
+				return err
+			}
+		}
+		m.Log.Warn("Service Desk ticket", "uetr", t.UETR, "for", t.For, "reason", t.Reason)
 	}
 	for _, d := range ev.Deliveries {
 		if d.Role != "destination" {
