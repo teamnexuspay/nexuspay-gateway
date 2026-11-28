@@ -482,7 +482,7 @@ The gateway signs each organisation's transactions with that organisation's key 
 ```bash
 cd nexuspay-network
 go test ./nexus/... ./chaincode/model ./gateway/core ./gateway/e2e   # no network or Fabric needed
-go mod tidy          # first build with network access: creates go.sum (commit it)
+go mod download      # go.sum is committed
 go build ./...
 ```
 
@@ -559,8 +559,7 @@ nexuspay-network/
 | 5 | Operations: camt.054, transaction lists, track and trace, FXP reports, service requests | done |
 
 **Not verified yet.**
-- The Fabric-dependent packages (`chaincode/contract`, `gateway/fabric`, `cmd/*`) have been type-checked only against stand-ins for the Fabric libraries; they still need a run on a live Drunix network.
-- `go.sum` will be created by the first `go mod tidy` with network access.
+- The Fabric-dependent packages (`chaincode/contract`, `gateway/fabric`, `cmd/*`) now build against the real Fabric libraries (`go.sum` committed), but they still need a run on a live Drunix network.
 
 ## 12. References
 
