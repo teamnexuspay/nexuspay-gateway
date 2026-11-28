@@ -1,3 +1,24 @@
+# nexuspay-gateway
+Offers Hyperledger Fabric chaincode integration gateway (for Source and Destination)
+
+## NexusPay
+
+This repository is the NexusPay **ledger platform**. It contains Drunix, NPCI's fork of Hyperledger
+Fabric (backwards compatible with Fabric 2.5), unchanged, plus the NexusPay network configuration
+in [`nexuspay-network/`](nexuspay-network/README.md): the organisations, the `nexuspay` channel and how
+the chaincode is deployed.
+
+| NexusPay repo | What it is |
+|---|---|
+| `nexuspay-gateway` (this repo) | Ledger platform (Drunix) and NexusPay network configuration |
+| `nexuspay-hub` | NexusPay hub: Java gateway service and the `nexuspay` chaincode (Go) |
+| `source-ips-operator`, `destination-ips-operator`, `fxp` | Direct participants: Fabric organisations on the `nexuspay` channel |
+| `source-psp`, `destination-psp`, `source-sap`, `destination-sap` | Indirect participants, connected through their IPS |
+
+The rest of this README is Drunix's own documentation.
+
+---
+
 ## Drunix : Performant, enterprise-grade blockchain platform
 
 [![NPCIOSS Lifecycle](https://img.shields.io/badge/oss_lifecyce-active-green)](OSSMETADATA)
