@@ -5,6 +5,7 @@ package run
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -64,7 +65,15 @@ func serve(path string, mods Modules, log *slog.Logger) error {
 	if eventsMSP == "" && len(cfg.Orgs) > 0 {
 		eventsMSP = cfg.Orgs[0].MSP
 	}
-	(&core.Shared{L: ledger, Dir: dir, Log: log, EventsMSP: eventsMSP}).Routes(mux)
+	secret := []byte(os.Getenv(cfg.Reports.SecretEnv))
+	if len(secret) == 0 {
+		secret = make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return err
+		}
+		log.Warn("no report link secret configured: using a random one (links work only on this replica)")
+	}
+	(&core.Shared{L: ledger, Dir: dir, Log: log, EventsMSP: eventsMSP, LinkSecret: secret, BaseURL: cfg.Reports.BaseURL}).Routes(mux)
 	if mods&Source != 0 {
 		m := &source.Module{L: ledger, Dir: dir, Deliver: del, Log: log.With("module", "source"), Now: time.Now}
 		m.Routes(mux)

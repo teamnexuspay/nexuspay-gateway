@@ -186,9 +186,9 @@ func setup(t *testing.T) *env {
 		Attempts: 2, Backoff: 10 * time.Millisecond, Log: log}
 
 	mux := http.NewServeMux()
-	(&core.Shared{L: e.ledger, Dir: dir, Log: log, EventsMSP: hub}).Routes(mux)
+	(&core.Shared{L: e.ledger, Dir: dir, Log: log, EventsMSP: hub, LinkSecret: []byte("test-secret"), Now: e.clock}).Routes(mux)
 	src := &source.Module{L: e.ledger, Dir: dir, Deliver: del, Log: log, Now: e.clock}
-	dst := &destination.Module{L: e.ledger, Dir: dir, Deliver: del, Log: log, HubMSP: hub, Interval: 20 * time.Millisecond}
+	dst := &destination.Module{L: e.ledger, Dir: dir, Deliver: del, Log: log, HubMSP: hub, Interval: 20 * time.Millisecond, Now: e.clock}
 	src.Routes(mux)
 	dst.Routes(mux)
 	e.gw = httptest.NewUnstartedServer(mux)
@@ -583,5 +583,113 @@ func TestInvestigationEndToEnd(t *testing.T) {
 	e.must(err)
 	if !strings.Contains(string(out), `"cancellation":"CNCL"`) {
 		t.Fatalf("%s", out)
+	}
+}
+
+// TestOperationsEndToEnd: the operational feed, track and trace, the daily camt.054 closed by
+// the timer with a download link, the FXP summary and track and trace, and service requests.
+func TestOperationsEndToEnd(t *testing.T) {
+	e := setup(t)
+	e.quote()
+	if code, b := e.call(de, "POST", "/v1/iso20022/pacs008", "application/xml", e.pacs008()); code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	got := e.sg.wait(t, "/iso20022/pacs008", 1)
+	root, _ := xsd.Validate(xsd.Pacs008Out, got.Body)
+	st := strings.Replace(sample(t, "pacs.002.001.15_inbound.xml"), "20261128NXPS08100000001NXGWSGSGXXXX", iso.ReadPacs008(root).MsgID, 1)
+	e.advance(4 * time.Second)
+	e.call(sg, "POST", "/v1/iso20022/pacs002", "application/xml", []byte(st))
+	e.de.wait(t, "/iso20022/pacs002", 1)
+	const u = "3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c"
+
+	code, b := e.call(de, "GET", "/v1/track-and-trace/"+u, "", nil)
+	if code != 200 || !strings.Contains(string(b), `"status":"ACCC"`) || !strings.Contains(string(b), `"statusSource":"DESTINATION"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ = e.call(de, "GET", "/v1/track-and-trace/9f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c", "", nil); code != 404 {
+		t.Fatal(code)
+	}
+	code, b = e.call(sg, "GET", "/v1/operational-transactions?fromDate=20261128&toDate=20261128&direction=inbound", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"returnedCount":1`) || !strings.Contains(string(b), `"creditDebitIndicator":"CRDT"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b = e.call(de, "GET", "/v1/operational-transactions?fromDate=20261128&toDate=20261128&direction=inbound", "", nil); !strings.Contains(string(b), `"returnedCount":0`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	code, b = e.call(fxp, "GET", "/v1/fxp-transaction-summary?fromDate=20261128&toDate=20261128", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"paymentCount":1`) || !strings.Contains(string(b), `"netAmount":"-135.67"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b = e.call(fxp, "GET", "/v1/fxp-track-and-trace/"+u, "", nil); code != 200 || !strings.Contains(string(b), `"exchangeRate":"1.37740000"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Today's report is not ready; after the Nexus Day ends the timer closes it.
+	if code, _ = e.call(de, "GET", "/v1/camt054?date=20261128", "", nil); code != 409 {
+		t.Fatal(code)
+	}
+	e.advance(7 * time.Hour) // 00:30 SGT on the 29th
+	var manifest struct {
+		Manifest struct {
+			CloseVersion int            `json:"closeVersion"`
+			Totals       map[string]int `json:"totals"`
+			Files        []struct {
+				URL       string `json:"url"`
+				Checksums []struct{ Algorithm, Value string }
+			} `json:"files"`
+		} `json:"manifest"`
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		code, b = e.call(de, "GET", "/v1/camt054?date=20261128", "", nil)
+		if code == 200 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	e.must(json.Unmarshal(b, &manifest))
+	if manifest.Manifest.Totals["ACCC"] != 1 || len(manifest.Manifest.Files) != 1 {
+		t.Fatalf("%s", b)
+	}
+	code, file := e.call(de, "GET", manifest.Manifest.Files[0].URL, "", nil)
+	if code != 200 {
+		t.Fatalf("%d %s", code, file)
+	}
+	if _, err := xsd.Validate(xsd.Camt054Out, file); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(file)
+	if manifest.Manifest.Files[0].Checksums[1].Value != hex.EncodeToString(sum[:]) {
+		t.Fatal("checksum")
+	}
+	// The link is the Source IPS's own: another participant cannot use it.
+	if code, _ = e.call(sg, "GET", manifest.Manifest.Files[0].URL, "", nil); code != 403 {
+		t.Fatal(code)
+	}
+	if code, b = e.call(fxp, "GET", "/v1/fxp-transaction-report?date=20261128", "", nil); code != 200 || !strings.Contains(string(b), `"reportType":"FXPTXN"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Service request: 202 with a stable receipt, 409 on a reused key with other content.
+	body := `{"category":"PARTICIPANT_SUPPORT_AND_REQUESTS","requestCode":"PAYMENT_INFORMATION_REQUEST","payloadVersion":"1.0",
+		"recipient":{"type":"IPSO","ipsoId":"DIPSSGSGXXX.SGD"},"subject":"Status","description":"Customer asks.","payload":{"uetr":"` + u + `"}}`
+	sr := func(b string) (int, []byte) {
+		req, _ := http.NewRequest("POST", e.gw.URL+"/v1/service-requests", strings.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "7f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c")
+		resp, err := e.clients[de].Do(req)
+		e.must(err)
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+	c1, r1 := sr(body)
+	c2, r2 := sr(body)
+	if c1 != 202 || c2 != 202 || string(r1) != string(r2) {
+		t.Fatalf("%d %s / %d %s", c1, r1, c2, r2)
+	}
+	if c3, r3 := sr(strings.Replace(body, "Status", "Other", 1)); c3 != 409 || !strings.Contains(string(r3), "BE912") {
+		t.Fatalf("%d %s", c3, r3)
 	}
 }

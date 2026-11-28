@@ -20,12 +20,18 @@ type Shared struct {
 	Log *slog.Logger
 	// EventsMSP identifies the ledger identity used for the heartbeat's ledger check.
 	EventsMSP string
+	// LinkSecret signs report download links and feed cursors; BaseURL is this gateway's
+	// public base URL for those links (empty: relative links).
+	LinkSecret []byte
+	BaseURL    string
+	Now        func() time.Time
 }
 
 // Routes registers the shared endpoints.
 func (s *Shared) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/iso20022/admi002", s.Dir.Require(s.admi002, RoleSource, RoleDestination))
 	mux.HandleFunc("GET /v1/connectivity/heartbeat", s.heartbeat)
+	s.opsRoutes(mux)
 	mux.HandleFunc("GET /v1/countries", s.Dir.Require(s.countries, RoleSource, RoleDestination, RoleFXP))
 	mux.HandleFunc("GET /v1/countries/{code}", s.Dir.Require(s.country, RoleSource, RoleDestination, RoleFXP))
 	mux.HandleFunc("GET /v1/countries/{code}/address-types-and-inputs", s.Dir.Require(s.addressTypes, RoleSource, RoleDestination))

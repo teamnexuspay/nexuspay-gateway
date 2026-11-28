@@ -255,6 +255,36 @@ func (NexusPay) ListTickets(ctx contractapi.TransactionContextInterface) (string
 	return run(ctx, "ListTickets")
 }
 
+// ListTransactions lists the caller's payments for a range of Nexus Days.
+func (NexusPay) ListTransactions(ctx contractapi.TransactionContextInterface, fromDate string, toDate string) (string, error) {
+	return run(ctx, "ListTransactions", fromDate, toDate)
+}
+
+// CloseDay builds a participant's report for a closed Nexus Day (hub).
+func (NexusPay) CloseDay(ctx contractapi.TransactionContextInterface, inputJSON string) (string, error) {
+	return run(ctx, "CloseDay", inputJSON)
+}
+
+// GetManifest returns a report manifest.
+func (NexusPay) GetManifest(ctx contractapi.TransactionContextInterface, reportType string, participantMSP string, nexusDay string) (string, error) {
+	return run(ctx, "GetManifest", reportType, participantMSP, nexusDay)
+}
+
+// GetReportFile returns a report file from the caller's collection.
+func (NexusPay) GetReportFile(ctx contractapi.TransactionContextInterface, name string) (string, error) {
+	return run(ctx, "GetReportFile", name)
+}
+
+// SubmitServiceRequest records a Service Desk request (idempotent).
+func (NexusPay) SubmitServiceRequest(ctx contractapi.TransactionContextInterface, requestJSON string) (string, error) {
+	return run(ctx, "SubmitServiceRequest", requestJSON)
+}
+
+// ReportParticipants lists the organisations that get a daily report (hub).
+func (NexusPay) ReportParticipants(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "ReportParticipants")
+}
+
 // store adapts the Fabric stub to model.Store.
 type store struct{ stub shim.ChaincodeStubInterface }
 

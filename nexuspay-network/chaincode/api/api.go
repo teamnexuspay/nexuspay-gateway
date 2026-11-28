@@ -26,6 +26,7 @@ var Functions = map[string]bool{
 	"PutAddressTypes": true, "GetAddressTypes": false, "PutSAP": true, "ListInstitutions": false,
 	"PutOwnFXAccount": true, "FeesAndAmounts": false,
 	"RequestStatus": true, "RecordResolution": true, "GetReturnTrace": false, "ListTickets": false,
+	"ListTransactions": false, "CloseDay": true, "GetManifest": false, "GetReportFile": false, "SubmitServiceRequest": true, "ReportParticipants": false,
 	"GetCountry": false, "ListCountries": false, "GetQuote": false, "GetFeeFormula": false,
 	"GetOutbound": false, "GetPayment": false,
 }
@@ -159,6 +160,38 @@ func Invoke(c *model.Ctx, fn string, args []string) ([]byte, *model.Event, error
 		var f model.FeesAndAmountsRequest
 		if err = decode(&f); err == nil {
 			out, err = model.FeesAndAmounts(c, f)
+		}
+	case "ListTransactions":
+		var from, to string
+		if from, err = arg(0); err == nil {
+			if to, err = arg(1); err == nil {
+				out, err = model.ListTransactions(c, from, to)
+			}
+		}
+	case "CloseDay":
+		var in model.CloseDayInput
+		if err = decode(&in); err == nil {
+			out, err = model.CloseDay(c, in)
+		}
+	case "GetManifest":
+		if len(args) != 3 {
+			return nil, nil, fmt.Errorf("%w: GetManifest needs type, participant MSP and day", model.ErrInvalid)
+		}
+		out, err = model.GetManifest(c, args[0], args[1], args[2])
+	case "GetReportFile":
+		var s string
+		if s, err = arg(0); err == nil {
+			var b []byte
+			if b, err = model.GetReportFile(c, s); err == nil {
+				return b, nil, nil // raw XML
+			}
+		}
+	case "ReportParticipants":
+		out, err = model.ReportParticipants(c)
+	case "SubmitServiceRequest":
+		var r model.ServiceRequest
+		if err = decode(&r); err == nil {
+			out, err = model.SubmitServiceRequest(c, r)
 		}
 	case "RequestStatus":
 		out, err = model.RequestStatus(c)
