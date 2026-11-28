@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/chaincode/model"
+	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/nexus/iso"
 )
 
 // Functions lists every chaincode function and whether it changes the ledger.
@@ -19,6 +20,11 @@ var Functions = map[string]bool{
 	"PublishRate": true, "WithdrawRate": true, "CreateQuotes": true,
 	"SubmitPayment": true, "RecordStatus": true, "ExpireDue": true,
 	"SubmitLookup": true, "RecordLookupReport": true, "GetLookup": false,
+	"PutTier": true, "WithdrawTier": true, "GetTier": false, "ListTiers": false,
+	"PutRelationship": true, "EndRelationship": true, "SetPSPImprovement": true, "GetRelationship": false, "ListRelationships": false,
+	"ListRates": false, "WithdrawRateByID": true,
+	"PutAddressTypes": true, "GetAddressTypes": false, "PutSAP": true, "ListInstitutions": false,
+	"PutOwnFXAccount": true, "FeesAndAmounts": false,
 	"GetCountry": false, "ListCountries": false, "GetQuote": false, "GetFeeFormula": false,
 	"GetOutbound": false, "GetPayment": false,
 }
@@ -82,6 +88,77 @@ func Invoke(c *model.Ctx, fn string, args []string) ([]byte, *model.Event, error
 		out, err = model.SubmitPayment(c)
 	case "RecordStatus":
 		out, err = model.RecordStatus(c)
+	case "PutTier":
+		var t model.TierInput
+		if err = decode(&t); err == nil {
+			out, err = model.PutTier(c, t)
+		}
+	case "WithdrawTier", "GetTier", "WithdrawRateByID", "GetAddressTypes":
+		var s string
+		if s, err = arg(0); err == nil {
+			switch fn {
+			case "WithdrawTier":
+				out, err = model.WithdrawTier(c, s)
+			case "GetTier":
+				out, err = model.GetTier(c, s)
+			case "WithdrawRateByID":
+				out, err = model.WithdrawRateByID(c, s)
+			default:
+				out, err = model.AddressTypes(c, s)
+			}
+		}
+	case "ListTiers", "ListRates":
+		expired := len(args) > 0 && args[0] == "true"
+		if fn == "ListTiers" {
+			out, err = model.ListTiers(c, expired)
+		} else {
+			out, err = model.ListRates(c, expired)
+		}
+	case "PutRelationship", "EndRelationship", "SetPSPImprovement":
+		var r model.RelationshipInput
+		if err = decode(&r); err == nil {
+			switch fn {
+			case "PutRelationship":
+				out, err = model.PutRelationship(c, r)
+			case "EndRelationship":
+				err = model.EndRelationship(c, r)
+			default:
+				out, err = model.SetPSPImprovement(c, r)
+			}
+		}
+	case "GetRelationship":
+		var p iso.Agent
+		if err = decode(&p); err == nil {
+			out, err = model.GetRelationship(c, p)
+		}
+	case "ListRelationships":
+		fxp := ""
+		if len(args) > 0 {
+			fxp = args[0]
+		}
+		out, err = model.ListRelationships(c, fxp)
+	case "PutAddressTypes":
+		var a model.AddressTypesInput
+		if err = decode(&a); err == nil {
+			err = model.PutAddressTypes(c, a)
+		}
+	case "PutSAP":
+		var s model.SAP
+		if err = decode(&s); err == nil {
+			err = model.PutSAP(c, s)
+		}
+	case "ListInstitutions":
+		out, err = model.Institutions(c)
+	case "PutOwnFXAccount":
+		var a model.OwnFXAccount
+		if err = decode(&a); err == nil {
+			err = model.PutOwnFXAccount(c, a)
+		}
+	case "FeesAndAmounts":
+		var f model.FeesAndAmountsRequest
+		if err = decode(&f); err == nil {
+			out, err = model.FeesAndAmounts(c, f)
+		}
 	case "SubmitLookup":
 		out, err = model.SubmitLookup(c)
 	case "RecordLookupReport":

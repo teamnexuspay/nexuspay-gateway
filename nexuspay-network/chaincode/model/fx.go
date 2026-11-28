@@ -31,19 +31,27 @@ func (k Corridor) attrs() []string {
 // A new rate supersedes the live one; old rates stay in the history (never deleted), so the
 // rate behind any past quote can be proved (spec 11.10).
 type Rate struct {
-	ID        string    `json:"rateId"`
-	FXP       string    `json:"fxp"`
-	Corridor            // embedded
-	Rate      string    `json:"rate"`
-	CreatedAt time.Time `json:"createdDateTime"`
-	ExpiredAt time.Time `json:"expiryDateTime,omitempty"`
-	Withdrawn bool      `json:"withdrawn,omitempty"`
+	ID        string      `json:"rateId"`
+	FXP       string      `json:"fxp"`
+	FXPID     string      `json:"fxpId,omitempty"`
+	Corridor              // embedded
+	SourceIPS string      `json:"sourceIps,omitempty"`
+	DestIPS   string      `json:"destinationIps,omitempty"`
+	SourceIA  iso.Account `json:"sourceIAAccount,omitempty"`
+	DestIA    iso.Account `json:"destinationIAAccount,omitempty"`
+	Rate      string      `json:"rate"`
+	CreatedAt time.Time   `json:"createdDateTime"`
+	ExpiredAt time.Time   `json:"expiryDateTime,omitempty"`
+	Withdrawn bool        `json:"withdrawn,omitempty"`
 }
 
-// RateInput is what an FXP posts (POST /v1/rates).
+// RateInput is what an FXP posts (POST /v1/rates): the spec's pair of intermediary-agent
+// accounts, or the corridor directly.
 type RateInput struct {
 	Corridor
-	Rate string `json:"rate"`
+	SourceIA      *IAAccount `json:"sourceIAAccount,omitempty"`
+	DestinationIA *IAAccount `json:"destinationIAAccount,omitempty"`
+	Rate          string     `json:"rate"`
 }
 
 // PublishRate stores the caller FXP's new rate for a corridor and expires the previous one.
@@ -54,14 +62,25 @@ func PublishRate(c *Ctx, in RateInput) (Rate, error) {
 	if !money.ValidRate(in.Rate) {
 		return Rate{}, fmt.Errorf("%w: rate %q must have exactly 8 decimals", ErrInvalid, in.Rate)
 	}
+	k, err := c.corridorOf(in)
+	if err != nil {
+		return Rate{}, err
+	}
+	in.Corridor = k
 	if err := c.checkCorridor(in.Corridor); err != nil {
 		return Rate{}, err
 	}
-	for _, side := range [][2]string{{in.SourceCountry, in.SourceCurrency}, {in.DestinationCountry, in.DestinationCurrency}} {
-		if _, ok, err := c.fxpAccount(c.Caller, side[0], side[1]); err != nil || !ok {
+	var accts [2]FXPAccount
+	for i, side := range [][2]string{{in.SourceCountry, in.SourceCurrency}, {in.DestinationCountry, in.DestinationCurrency}} {
+		a, ok, err := c.fxpAccount(c.Caller, side[0], side[1])
+		if err != nil || !ok {
 			return Rate{}, fmt.Errorf("%w: %s has no registered account in %s %s", ErrInvalid, c.Caller, side[0], side[1])
 		}
+		accts[i] = a
 	}
+	f, _, _ := c.fxp(c.Caller)
+	srcK, _ := GetCountry(c, in.SourceCountry)
+	dstK, _ := GetCountry(c, in.DestinationCountry)
 	liveKey := c.key("rate", append([]string{c.Caller}, in.attrs()...)...)
 	var prev Rate
 	if ok, err := c.get(liveKey, &prev); err != nil {
@@ -72,7 +91,9 @@ func PublishRate(c *Ctx, in RateInput) (Rate, error) {
 			return Rate{}, err
 		}
 	}
-	r := Rate{ID: ids.UUIDFromSeed(c.TxID, "rate"), FXP: c.Caller, Corridor: in.Corridor, Rate: in.Rate, CreatedAt: c.Now}
+	r := Rate{ID: ids.UUIDFromSeed(c.TxID, "rate"), FXP: c.Caller, FXPID: f.Agent.ID(), Corridor: in.Corridor,
+		SourceIPS: srcK.IPSAgent.ID(), DestIPS: dstK.IPSAgent.ID(), SourceIA: accts[0].Account, DestIA: accts[1].Account,
+		Rate: in.Rate, CreatedAt: c.Now}
 	if err := c.put(c.key("ratehist", r.ID), r); err != nil {
 		return Rate{}, err
 	}
@@ -127,6 +148,9 @@ type Quote struct {
 	Expiry         time.Time     `json:"expiryDateTime"`
 	Amounts        money.Amounts `json:"amounts"`
 	Capped         bool          `json:"cappedToMaxAmount"`
+	BaseRate       string        `json:"baseRate"`
+	TierBps        int           `json:"tierImprovementBps,omitempty"`
+	PSPBps         int           `json:"pspImprovementBps,omitempty"`
 	IntrmyAgt1     iso.Agent     `json:"intermediaryAgent1"`
 	IntrmyAgt1Acct iso.Account   `json:"intermediaryAgent1Account"`
 	IntrmyAgt2     iso.Agent     `json:"intermediaryAgent2"`
@@ -201,13 +225,32 @@ func CreateQuotes(c *Ctx, req QuoteRequest) (QuoteResponse, error) {
 		if !ok || !ok1 || !ok2 {
 			continue
 		}
-		amounts, capped, err := quoteAmounts(amt, req, r.Rate, fee, src, dst)
+		// An FXP quotes only to PSPs it has a relationship with (spec 11.10).
+		var rel Relationship
+		if found, err := c.get(c.relKey(r.FXP, req.SourcePSP), &rel); err != nil {
+			return QuoteResponse{}, err
+		} else if !found {
+			continue
+		}
+		// Improvements: the highest tier the source amount reaches plus the PSP improvement.
+		base, err := quoteAmounts(amt, req, r.Rate, fee, src, dst)
 		if err != nil {
 			continue // e.g. an amount below what the fee consumes: this FXP cannot quote it
 		}
+		srcAmt, _ := money.Parse(base.a.SourceInterbank)
+		tbps, err := c.tierBps(r.FXP, req.SourceCurrency, srcAmt)
+		if err != nil {
+			return QuoteResponse{}, err
+		}
+		rate := improve(r.Rate, tbps+rel.ImprovementBps)
+		qa, err := quoteAmounts(amt, req, rate, fee, src, dst)
+		if err != nil {
+			continue
+		}
+		amounts, capped := qa.a, qa.capped
 		q := Quote{QuoteID: ids.UUIDFromSeed(c.TxID, "quote", r.ID), RequestID: resp.RequestID, FXP: r.FXP, FXPAgent: f.Agent,
 			RateID: r.ID, Corridor: r.Corridor, SourcePSP: req.SourcePSP, Issued: c.Now, Expiry: c.Now.Add(QuoteValidity),
-			Amounts: amounts, Capped: capped, IntrmyAgt1: a1.SAP, IntrmyAgt1Acct: a1.Account, IntrmyAgt2: a2.SAP,
+			Amounts: amounts, Capped: capped, BaseRate: r.Rate, TierBps: tbps, PSPBps: rel.ImprovementBps, IntrmyAgt1: a1.SAP, IntrmyAgt1Acct: a1.Account, IntrmyAgt2: a2.SAP,
 			IntrmyAgt2Acct: a2.Account, SAP1MSP: a1.SAPMSP, SAP2MSP: a2.SAPMSP}
 		if err := c.put(c.key("quote", q.QuoteID), q); err != nil {
 			return QuoteResponse{}, err
@@ -218,7 +261,17 @@ func CreateQuotes(c *Ctx, req QuoteRequest) (QuoteResponse, error) {
 }
 
 // quoteAmounts works out the amounts and applies the source and destination maximums.
-func quoteAmounts(amt *big.Rat, req QuoteRequest, rate string, fee money.FeeFormula, src, dst Country) (money.Amounts, bool, error) {
+type quoted struct {
+	a      money.Amounts
+	capped bool
+}
+
+func quoteAmounts(amt *big.Rat, req QuoteRequest, rate string, fee money.FeeFormula, src, dst Country) (quoted, error) {
+	a, capped, err := amountsFor(amt, req, rate, fee, src, dst)
+	return quoted{a, capped}, err
+}
+
+func amountsFor(amt *big.Rat, req QuoteRequest, rate string, fee money.FeeFormula, src, dst Country) (money.Amounts, bool, error) {
 	var a money.Amounts
 	var err error
 	if req.AmountCurrency == req.SourceCurrency {

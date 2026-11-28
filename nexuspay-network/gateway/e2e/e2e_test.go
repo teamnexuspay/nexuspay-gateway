@@ -170,6 +170,7 @@ func setup(t *testing.T) *env {
 		SAPMSP: "DestinationSAPMSP", Account: iso.Account{Other: "FXPSGD0001"}})
 	e.submit(de, "PutPSP", model.PSP{Country: "DE", Agent: iso.Agent{BIC: "SRCPDEFFXXX"}, Active: true})
 	e.submit(sg, "PutPSP", model.PSP{Country: "SG", Agent: iso.Agent{BIC: "DSTPSGSGXXX"}, Active: true})
+	e.submit(hub, "PutRelationship", model.RelationshipInput{FXP: fxp, PSPCountry: "DE", PSP: iso.Agent{BIC: "SRCPDEFFXXX"}})
 
 	orgs := []core.Org{
 		{MSP: de, Roles: []core.Role{core.RoleSource}, ClientCerts: []string{e.de.fingerprint()}, Endpoint: e.de.srv.URL},
@@ -448,7 +449,12 @@ func TestSeedFiles(t *testing.T) {
 	run(hub, "PutFXPAccount", "fxp-account-sg.json")
 	run(de, "PutPSP", "psp-de.json")
 	run(sg, "PutPSP", "psp-sg.json")
+	run(hub, "PutRelationship", "relationship-fxp-de.json")
 	run(fxp, "PublishRate", "rate-de-sg.json")
+	run(fxp, "PutTier", "tier-eur.json")
+	run(sg, "PutAddressTypes", "address-types-sg.json")
+	run(hub, "PutSAP", "sap-de.json")
+	run(hub, "PutSAP", "sap-sg.json")
 }
 
 // TestProxyLookupEndToEnd: acmt.023 from the Source IPS reaches the Destination IPS (the proxy
@@ -478,5 +484,74 @@ func TestProxyLookupEndToEnd(t *testing.T) {
 	// Role check: the Destination IPS may not start lookups through the source module.
 	if code, _ = e.call(sg, "POST", "/v1/iso20022/acmt023", "application/xml", []byte(sample(t, "acmt.023.001.04_inbound.xml"))); code != 403 {
 		t.Fatal(code)
+	}
+}
+
+// TestFXPAndReferenceAPIs drives the phase 3 APIs over HTTPS.
+func TestFXPAndReferenceAPIs(t *testing.T) {
+	e := setup(t)
+	// Rate by intermediary-agent accounts, listed and withdrawn by ID.
+	code, b := e.call(fxp, "POST", "/v1/rates", "application/json", []byte(`{"sourceIAAccount":{"addressTypeCode":"ACCT","fields":{"accountNumber":"FXPEUR0001"}},
+		"destinationIAAccount":{"addressTypeCode":"ACCT","fields":{"accountNumber":"FXPSGD0001"}},"rate":"1.37740000"}`))
+	var rate map[string]any
+	e.must(json.Unmarshal(b, &rate))
+	if code != 200 || rate["sourceCurrency"] != "EUR" || rate["fxpId"] != "FXPRGB2LXXX" || rate["isExpired"] != false {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b = e.call(fxp, "GET", "/v1/rates/count", "", nil); code != 200 || !strings.Contains(string(b), `"count":1`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Tier and PSP improvement: 5 + 3 bps on 1.3774.
+	if code, b = e.call(fxp, "POST", "/v1/tiers", "application/json", []byte(`{"sourceCurrency":"EUR","threshold":"50","improvementBps":5}`)); code != 200 {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b = e.call(fxp, "PUT", "/v1/relationships/fxps/FXPRGB2LXXX/psps/SRCPDEFFXXX", "application/json", []byte(`{"pspImprovementBps":3}`)); code != 200 || !strings.Contains(string(b), `"pspImprovementBps":3`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, _ = e.call(fxp, "GET", "/v1/relationships/fxps/OTHRGB2LXXX/psps/SRCPDEFFXXX", "", nil); code != 404 {
+		t.Fatal("another FXP's relationship visible", code)
+	}
+	code, b = e.call(de, "GET", "/v1/quotes?sourceCountry=DE&sourceCurrency=EUR&destinationCountry=SG&destinationCurrency=SGD&amountCurrency=EUR&amount=98.50&finInstIdType=BICFI&finInstId=SRCPDEFFXXX", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"exchangeRate":"1.37850192"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Withdraw the rate: no more quotes.
+	if code, _ = e.call(fxp, "DELETE", "/v1/rates/"+rate["id"].(string), "", nil); code != 200 {
+		t.Fatal(code)
+	}
+	code, b = e.call(de, "GET", "/v1/quotes?sourceCountry=DE&sourceCurrency=EUR&destinationCountry=SG&destinationCurrency=SGD&amountCurrency=EUR&amount=98.50&finInstIdType=BICFI&finInstId=SRCPDEFFXXX", "", nil)
+	if !strings.Contains(string(b), `"quotes":[]`) {
+		t.Fatalf("%s", b)
+	}
+	// Fees and amounts for a PSP's own rate, and the fee formula.
+	code, b = e.call(de, "GET", "/v1/fees-and-amounts/DE/EUR/SG/SGD/EUR/98.50/1.3774?finInstIdType=BICFI&finInstId=SRCPDEFFXXX", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"creditorAccountAmount":"135.00"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	code, b = e.call(de, "GET", "/v1/fee-formulas/destination-agent-fee/SG/SGD", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"nominalFee":{"amount":"0.67","currency":"SGD"}`) || !strings.Contains(string(b), `T23:59:59+08:00`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Institutions directory and ETag caching.
+	code, b = e.call(de, "GET", "/v1/countries/SG/fin-insts/psp", "", nil)
+	if code != 200 || !strings.Contains(string(b), `"bicfi":["DSTPSGSGXXX"]`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	req, _ := http.NewRequest("GET", e.gw.URL+"/v1/countries/SG", nil)
+	resp, err := e.clients[de].Do(req)
+	e.must(err)
+	resp.Body.Close()
+	req.Header.Set("If-None-Match", resp.Header.Get("ETag"))
+	resp, err = e.clients[de].Do(req)
+	e.must(err)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotModified {
+		t.Fatal(resp.StatusCode)
+	}
+	if code, _ = e.call(de, "GET", "/v1/fin-insts/any/IBAN/X", "", nil); code != 400 {
+		t.Fatal(code)
+	}
+	if code, b = e.call(de, "GET", "/v1/fin-insts/any/BICFI/FXPRGB2LXXX", "", nil); code != 200 || !strings.Contains(string(b), `"roles":["fxp"]`) {
+		t.Fatalf("%d %s", code, b)
 	}
 }

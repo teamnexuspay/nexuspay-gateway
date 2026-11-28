@@ -39,6 +39,9 @@ type Country struct {
 	// the IPS operator) and the proxy types the country accepts (empty: any).
 	ProxyDirectory iso.Agent `json:"proxyDirectoryAgent,omitempty"`
 	ProxyTypes     []string  `json:"proxyTypes,omitempty"`
+	// RequiredElements are the pacs.008 paths the destination requires (Countries API).
+	RequiredElements []string          `json:"requiredMessageElements,omitempty"`
+	CurrencyNames    map[string]string `json:"currencyNames,omitempty"`
 }
 
 // Directory is the agent proxy lookups for this country are assigned to.
@@ -192,9 +195,10 @@ func (c *Ctx) countryOfIPS(msp string) (Country, bool, error) {
 
 // FXP is a registered FX provider.
 type FXP struct {
-	MSP   string    `json:"msp"`
-	Agent iso.Agent `json:"agent"` // AgrdRate/FXAgt
-	Name  string    `json:"name"`
+	MSP     string    `json:"msp"`
+	Agent   iso.Agent `json:"agent"` // AgrdRate/FXAgt
+	Name    string    `json:"name"`
+	Country string    `json:"countryCode,omitempty"` // where it is established (institutions directory)
 }
 
 // PutFXP registers an FX provider (hub only: onboarding is the operator's job).

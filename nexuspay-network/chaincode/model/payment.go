@@ -242,35 +242,64 @@ func SubmitPayment(c *Ctx) (Result, error) {
 	if !src.has(p.Currency) {
 		return reject("CURR", true)
 	}
+	var q Quote // the quote used, or for a PSP doing its own FX the equivalent terms
+	var dst Country
 	if p.QuoteID == "" {
-		return reject("AGNT", true) // a PSP's own FX needs an FX registration (phase 3)
-	}
-	var q Quote
-	if ok, err := c.get(c.key("quote", p.QuoteID), &q); err != nil {
-		return Result{}, err
-	} else if !ok || q.SourceCountry != src.Code {
-		return reject("FF02", true)
-	}
-	if c.Now.After(q.Expiry) {
-		return reject("DS04", true)
-	}
-	dst, err := GetCountry(c, q.DestinationCountry)
-	if err != nil {
-		return Result{}, err
-	}
-	if p.Currency != q.SourceCurrency || (p.UnitCcy != "" && p.UnitCcy != q.SourceCurrency) ||
-		(p.QtdCcy != "" && p.QtdCcy != q.DestinationCurrency) {
-		return reject("CURR", true)
-	}
-	if p.Rate != q.Amounts.Rate || !money.Equal(p.Amount, q.Amounts.SourceInterbank) {
-		return reject("AM09", true)
-	}
-	if !p.FXAgent.Empty() && p.FXAgent != q.FXPAgent {
-		return reject("AGNT", true)
-	}
-	if (!p.IntrmyAgt1.Empty() && p.IntrmyAgt1 != q.IntrmyAgt1) || (!p.IntrmyAgt1Acct.Empty() && p.IntrmyAgt1Acct != q.IntrmyAgt1Acct) ||
-		(!p.IntrmyAgt2.Empty() && p.IntrmyAgt2 != q.IntrmyAgt2) || (!p.IntrmyAgt2Acct.Empty() && p.IntrmyAgt2Acct != q.IntrmyAgt2Acct) {
-		return reject("RC11", true)
+		// The Source PSP is its own FXP (spec 11.4.3): its rate is applied as given; IntrmyAgt1
+		// is the PSP itself and IntrmyAgt2 must be an account registered to it.
+		if p.QtdCcy == "" || (p.UnitCcy != "" && p.UnitCcy != p.Currency) {
+			return reject("CURR", true)
+		}
+		own, ok, err := c.ownFXAccount(src.Code, p.DbtrAgt, p.QtdCcy, p.IntrmyAgt2, p.IntrmyAgt2Acct)
+		if err != nil {
+			return Result{}, err
+		}
+		if !ok || (!p.IntrmyAgt1.Empty() && p.IntrmyAgt1 != p.DbtrAgt) || p.IntrmyAgt1Acct.Empty() {
+			return reject("RC11", true)
+		}
+		if !p.FXAgent.Empty() && p.FXAgent != p.DbtrAgt {
+			return reject("AGNT", true)
+		}
+		if dst, err = GetCountry(c, own.DestinationCountry); err != nil {
+			return Result{}, err
+		}
+		amt, err := money.ParseIn(p.Amount, p.Currency)
+		if err != nil {
+			return reject("AM09", true)
+		}
+		amounts, err := money.FromSource(amt, p.Currency, p.QtdCcy, p.Rate, dst.Fees[p.QtdCcy])
+		if err != nil {
+			return reject("AM09", true)
+		}
+		q = Quote{Corridor: Corridor{SourceCountry: src.Code, SourceCurrency: p.Currency, DestinationCountry: dst.Code,
+			DestinationCurrency: p.QtdCcy}, FXPAgent: p.DbtrAgt, Amounts: amounts, IntrmyAgt1: p.DbtrAgt,
+			IntrmyAgt1Acct: p.IntrmyAgt1Acct, IntrmyAgt2: own.SAP, IntrmyAgt2Acct: own.Account, SAP2MSP: own.SAPMSP}
+	} else {
+		if ok, err := c.get(c.key("quote", p.QuoteID), &q); err != nil {
+			return Result{}, err
+		} else if !ok || q.SourceCountry != src.Code {
+			return reject("FF02", true)
+		}
+		if c.Now.After(q.Expiry) {
+			return reject("DS04", true)
+		}
+		if dst, err = GetCountry(c, q.DestinationCountry); err != nil {
+			return Result{}, err
+		}
+		if p.Currency != q.SourceCurrency || (p.UnitCcy != "" && p.UnitCcy != q.SourceCurrency) ||
+			(p.QtdCcy != "" && p.QtdCcy != q.DestinationCurrency) {
+			return reject("CURR", true)
+		}
+		if p.Rate != q.Amounts.Rate || !money.Equal(p.Amount, q.Amounts.SourceInterbank) {
+			return reject("AM09", true)
+		}
+		if !p.FXAgent.Empty() && p.FXAgent != q.FXPAgent {
+			return reject("AGNT", true)
+		}
+		if (!p.IntrmyAgt1.Empty() && p.IntrmyAgt1 != q.IntrmyAgt1) || (!p.IntrmyAgt1Acct.Empty() && p.IntrmyAgt1Acct != q.IntrmyAgt1Acct) ||
+			(!p.IntrmyAgt2.Empty() && p.IntrmyAgt2 != q.IntrmyAgt2) || (!p.IntrmyAgt2Acct.Empty() && p.IntrmyAgt2Acct != q.IntrmyAgt2Acct) {
+			return reject("RC11", true)
+		}
 	}
 	if !within(p.Amount, src.MinAmount[p.Currency], src.MaxAmount[p.Currency]) ||
 		!within(q.Amounts.DestInterbank, dst.MinAmount[q.DestinationCurrency], dst.MaxAmount[q.DestinationCurrency]) {
@@ -527,7 +556,7 @@ func (c *Ctx) finish(ev *Event, pay *Payment, src, dst Country, txSts, reason st
 			return err
 		}
 	}
-	if pay.Status == Accepted {
+	if pay.Status == Accepted && pay.FXP != "" { // no FXP to notify when the PSP did its own FX
 		ev.Notifications = append(ev.Notifications, notification(*pay, c.Now))
 	}
 	return c.S.DelState(deadlineKey(c, pay.Deadline, pay.UETR))

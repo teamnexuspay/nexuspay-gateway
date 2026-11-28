@@ -28,6 +28,11 @@ func (s *Shared) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/connectivity/heartbeat", s.heartbeat)
 	mux.HandleFunc("GET /v1/countries", s.Dir.Require(s.countries, RoleSource, RoleDestination, RoleFXP))
 	mux.HandleFunc("GET /v1/countries/{code}", s.Dir.Require(s.country, RoleSource, RoleDestination, RoleFXP))
+	mux.HandleFunc("GET /v1/countries/{code}/address-types-and-inputs", s.Dir.Require(s.addressTypes, RoleSource, RoleDestination))
+	mux.HandleFunc("GET /v1/countries/{code}/fin-insts/{role}", s.Dir.Require(s.countryFinInsts, RoleSource, RoleDestination, RoleFXP))
+	mux.HandleFunc("GET /v1/fin-insts", s.Dir.Require(s.finInsts, RoleSource, RoleDestination, RoleFXP))
+	mux.HandleFunc("GET /v1/fin-insts/{role}", s.Dir.Require(s.finInsts, RoleSource, RoleDestination, RoleFXP))
+	mux.HandleFunc("GET /v1/fin-insts/any/{type}/{id}", s.Dir.Require(s.finInst, RoleSource, RoleDestination, RoleFXP))
 }
 
 // admi002 records an IPS's technical rejection of a message this gateway delivered. The

@@ -66,6 +66,8 @@ func setup(t *testing.T) *world {
 		SAP: iso.Agent{BIC: "DSTSSGSGXXX"}, SAPMSP: "DestinationSAPMSP", Account: iso.Account{Other: "FXPSGD0001"}}))
 	w.must(PutPSP(w.as(deIPS, 0, nil), PSP{Country: "DE", Agent: iso.Agent{BIC: "SRCPDEFFXXX"}, Active: true}))
 	w.must(PutPSP(w.as(sgIPS, 0, nil), PSP{Country: "SG", Agent: iso.Agent{BIC: "DSTPSGSGXXX"}, Active: true}))
+	_, err = PutRelationship(w.as(hubMSP, 0, nil), RelationshipInput{FXP: fxpMSP, PSPCountry: "DE", PSP: iso.Agent{BIC: "SRCPDEFFXXX"}})
+	w.must(err)
 	_, err = PublishRate(w.as(fxpMSP, 0, nil), RateInput{Corridor: corridor, Rate: "1.37740000"})
 	w.must(err)
 	resp, err := CreateQuotes(w.as(deIPS, 0, nil), QuoteRequest{Corridor: corridor, AmountCurrency: "EUR", Amount: "98.50",
