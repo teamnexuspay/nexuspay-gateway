@@ -1,18 +1,81 @@
 # nexuspay-gateway
-Offers Hyperledger Fabric chaincode integration gateway (for Source and Destination)
 
-## NexusPay
+**The NexusPay hub.** This repository runs the **Source and Destination Gateways** and the **`nexuspay` chaincode** that move a cross-border instant payment between two domestic payment systems (IPSs), following BIS Project Nexus. They run on **Drunix**, NPCI's Hyperledger Fabric fork, which this repository also contains, unchanged.
 
-This repository is the NexusPay **ledger platform**. It contains Drunix, NPCI's fork of Hyperledger
-Fabric (backwards compatible with Fabric 2.5), unchanged, plus everything NexusPay-specific in
-[`nexuspay-network/`](nexuspay-network/README.md): the network configuration, the `nexuspay`
-chaincode (payment rules, quotes, the 60-second window) and the Source and Destination gateways
-(Go services beside Drunix that the IPS operators and FXPs connect to).
+All NexusPay code is in [`nexuspay-network/`](nexuspay-network/README.md). Everything else in this repository is Drunix.
 
-| NexusPay repo | What it is |
+## What it does
+
+A Source IPS sends a payment (pacs.008) to its **Source Gateway**. The chaincode on the ledger checks it, converts it at the FXP's quoted rate, and releases it. The **Destination Gateway** delivers it to the Destination IPS and brings the answer (pacs.002) back. If a HIGH-priority payment gets no answer within **60 seconds**, the hub cancels it on both sides.
+
+Concretely, on this branch the hub:
+
+1. **Validates** every incoming ISO 20022 message against the Nexus XSDs. A message that fails gets HTTP 400 and never reaches the ledger.
+2. **Applies the Nexus payment rules in chaincode**, rejecting failures with pacs.002 RJCT and the spec's reason codes (DUPL, BE19, CURR, AGNT, FF02, DS04, AM09, RC11, AM02, DNOR, CNOR, AG02, AB06). The checks are:
+   - duplicates
+   - charge bearer and currencies
+   - the quote: it exists, is unexpired, and the rate, amount, FX agent and intermediary agents match
+   - minimum and maximum amounts
+   - the Destination PSP fee, recomputed on the ledger
+   - onboarded PSPs
+   - priority support
+   - the 60-second window
+3. **Converts** the payment (EUR 98.50 × 1.37740000 = SGD 135.67) and builds the destination-leg pacs.008 with new IDs, the destination clearing system and the intermediary agents moved.
+4. **Delivers** messages to each IPS's own endpoints over mTLS, with retries. It signs every ledger transaction with the calling organisation's own Fabric identity.
+5. **Runs the 60-second rule:**
+   - HIGH payment with no answer in time: camt.056 (DS24) to the destination and pacs.002 RJCT (AB05) to the source.
+   - HIGH payment accepted in time: confirmed to both sides.
+   - NORM payment: may stay PDNG.
+6. **Quotes** FX for the Source IPS from FXP rates (valid 600 s, capped to both countries' limits) and **notifies the FXP** of completed payments with a signed callback.
+
+Personal data (names, accounts, proxies) never goes into shared ledger state. Full messages are stored only in the private data collection of the IPS they belong to. The gateways keep no database; every payment, quote and timer is on the ledger.
+
+## What is on this branch
+
+| Phase | Adds | Status |
+|---|---|---|
+| 1 | Payments: validation, rules, quotes, FX, fees, transformation, 60-second window, status reports, FXP callback | ✅ done |
+| 2 | Proxy and account lookups (acmt.023 / acmt.024) | planned |
+| 3 | FXP rates by account, tiers, PSP relationships, PSP own FX, reference data APIs | planned |
+| 4 | pacs.028 status requests, investigations and tickets, camt.029, returns | planned |
+| 5 | Daily camt.054 and FXP reports, operational feed, track and trace, service requests | planned |
+
+## Endpoints at a glance
+
+| Called by | Endpoint | Gateway module |
+|---|---|---|
+| Source IPS | `POST /v1/iso20022/pacs008`, `GET /v1/quotes`, `GET /v1/fee-formulas/…` | source |
+| Destination IPS | `POST /v1/iso20022/pacs002` | destination |
+| FXP | `POST /v1/rates`, `DELETE /v1/rates` | source |
+| Any participant | `GET /v1/countries[/{code}]`, `POST /v1/iso20022/admi002`, `GET /v1/connectivity/heartbeat` | both |
+
+The hub sends to each IPS: pacs.008, pacs.002, camt.056 and admi.002, at `<endpoint>/iso20022/<message>`. It sends to each FXP: `PAYMENT_COMPLETED` at `<endpoint>/v1/nexus/payment-notifications`.
+
+## Where things are
+
+| Path | What |
 |---|---|
-| `nexuspay-gateway` (this repo) | Ledger platform (Drunix), network configuration, `nexuspay` chaincode, Source and Destination gateways |
-| `source-ips-operator`, `destination-ips-operator`, `fxp` | Direct participants: Fabric organisations, connected through the gateways |
+| `nexuspay-network/chaincode/` | The `nexuspay` chaincode: every Nexus rule (`model`), dispatch (`api`), Fabric adapter (`contract`) |
+| `nexuspay-network/gateway/` | `core` (shared plumbing), `source` and `destination` (the two modules, separately deployable), `fabric` (ledger client), `e2e` (end-to-end tests) |
+| `nexuspay-network/nexus/` | ISO 20022 validation and building, money, Nexus identifiers |
+| `nexuspay-network/cmd/` | Binaries: `chaincode`, `gateway` (both modules), `source-gateway`, `destination-gateway`, `nexusctl` (admin CLI) |
+| `nexuspay-network/configtx/`, `organizations/`, `collections/`, `seed/` | Network (six organisations, three Raft orderers), private data, example reference data |
+| everything else | Drunix (unchanged) |
+
+## Quick start
+
+```bash
+cd nexuspay-network
+go test ./nexus/... ./chaincode/model ./gateway/core ./gateway/e2e   # rules + both gateways end to end, no Fabric needed
+scripts/testnet.sh up && scripts/testnet.sh deploy                   # Drunix test network, YugabyteDB, chaincode as a service
+```
+
+The [nexuspay-network README](nexuspay-network/README.md) has the full detail: flows, every API, the chaincode functions and rules in order, configuration, deployment on AWS, and what is not verified yet.
+
+| NexusPay repo | Participant |
+|---|---|
+| `nexuspay-gateway` (this repo) | The hub: gateways, chaincode, network, Drunix |
+| `source-ips-operator`, `destination-ips-operator`, `fxp` | IPS operators and FX provider: Fabric organisations connected through the gateways |
 | `source-sap`, `destination-sap` | Settlement Access Providers: their own Fabric organisations |
 | `source-psp`, `destination-psp` | PSPs, connected through their IPS |
 
