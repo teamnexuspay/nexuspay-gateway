@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Phase 1: run the NexusPay chaincode on Drunix's two-organisation test network.
-#   Org1 plays the Source IPS operator, Org2 the Destination IPS operator.
+# Run the nexuspay chaincode on Drunix's two-organisation test network, with YugabyteDB as the
+# state database. Org1 plays the operator (hub) and the Source IPS, Org2 the Destination IPS.
 # Usage: scripts/testnet.sh up | deploy | down
-#   NEXUSPAY_HUB  path to a local clone of nexuspay-hub (default: ../../nexuspay-hub next to this repo)
+#   DATABASE   state database for the peers (default: yugabyte; Drunix's network.sh -s)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TN="$HERE/../drunix-network/test-network"
-HUB="${NEXUSPAY_HUB:-$HERE/../../nexuspay-hub}"
 CHANNEL="nexuspay"
+DATABASE="${DATABASE:-yugabyte}"
 
 case "${1:-}" in
   up)
-    (cd "$TN" && ./network.sh up createChannel -c "$CHANNEL") ;;
+    (cd "$TN" && ./network.sh up createChannel -c "$CHANNEL" -s "$DATABASE") ;;
   deploy)
-    [ -d "$HUB/chaincode" ] || { echo "nexuspay-hub chaincode not found at $HUB/chaincode (set NEXUSPAY_HUB)" >&2; exit 1; }
-    # Default endorsement: majority of the two orgs, i.e. both must endorse.
-    (cd "$TN" && ./network.sh deployCC -c "$CHANNEL" -ccn nexuspay -ccp "$HUB/chaincode" -ccl go) ;;
+    # Chaincode as a service: builds ./Dockerfile (cmd/chaincode) and starts one container per
+    # peer. Default endorsement (majority of two = both orgs); private data per IPS.
+    (cd "$TN" && ./network.sh deployCCAAS -c "$CHANNEL" -ccn nexuspay -ccp "$HERE" \
+      -cccg "$HERE/collections/collections_testnet.json") ;;
   down)
     (cd "$TN" && ./network.sh down) ;;
   *)
