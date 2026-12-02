@@ -30,6 +30,11 @@ func IsForbidden(err error) bool {
 	return errors.Is(err, model.ErrForbidden) || (err != nil && strings.Contains(err.Error(), model.ErrForbidden.Error()+":"))
 }
 
+// IsConflict reports a conflicting repeat (e.g. an idempotency key reused with other content).
+func IsConflict(err error) bool {
+	return errors.Is(err, model.ErrConflict) || (err != nil && strings.Contains(err.Error(), model.ErrConflict.Error()+":"))
+}
+
 // IsNotFound reports a missing record.
 func IsNotFound(err error) bool {
 	return errors.Is(err, model.ErrNotFound) || (err != nil && strings.Contains(err.Error(), model.ErrNotFound.Error()+":"))

@@ -123,3 +123,26 @@ func TestInvestigationMessages(t *testing.T) {
 		t.Fatal(p.LocalInstrument)
 	}
 }
+
+func TestCamt054(t *testing.T) {
+	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.FixedZone("SGT", 8*3600))
+	e := Entry{Amount: "98.50", Currency: "EUR", Status: "ACCC", BookedAt: now, MsgID: "20261128NXPS08100000001SIPSDEFFXXXX",
+		EndToEndID: "E2E-20261128-0001", UETR: "3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c", InstdAmount: "100.00", InstdCurrency: "EUR",
+		SourceCurrency: "EUR", TargetCurrency: "SGD", Rate: "1.37740000",
+		SourcePSPFee:  Charge{Amount: "1.50", Currency: "EUR", Agent: Agent{BIC: "SRCPDEFFXXX"}},
+		DestPSPFee:    Charge{Amount: "0.67", Currency: "SGD", Agent: Agent{BIC: "DSTPSGSGXXX"}},
+		DebtorAccount: Account{IBAN: "DE89370400440532013000"}, CreditorAccount: Account{Other: "1234567890"}}
+	x, err := BuildCamt054(Report{MsgID: "20261128NXCA54100000001NXGWDEFFXXXX", NotificationID: "NXRECON-SIPSDEFF-20261127", Now: now,
+		From: day, To: day.Add(24*time.Hour - time.Millisecond), Account: "SIPSDEFFXXX", Entries: []Entry{e, e}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(x), "<Sum>197</Sum>") || !strings.Contains(string(x), "<FrDtTm>2026-11-26T16:00:00.000Z</FrDtTm>") {
+		t.Fatalf("%s", x)
+	}
+	empty, err := BuildCamt054(Report{MsgID: "20261128NXCA54100000002NXGWDEFFXXXX", NotificationID: "NXRECON-SIPSDEFF-20261127", Now: now,
+		From: day, To: day.Add(24*time.Hour - time.Millisecond), Account: "SIPSDEFFXXX"})
+	if err != nil || !strings.Contains(string(empty), "<NbOfNtries>0</NbOfNtries>") {
+		t.Fatalf("%v %s", err, empty)
+	}
+}

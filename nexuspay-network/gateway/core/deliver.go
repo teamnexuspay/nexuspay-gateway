@@ -156,6 +156,8 @@ func SignHMAC(r *http.Request, body []byte, keyID string, secret []byte, now tim
 	r.Header.Set("Signature", "sig1=:"+base64.StdEncoding.EncodeToString(m.Sum(nil))+":")
 }
 
+func sha512Sum(b []byte) []byte { h := sha512.Sum512(b); return h[:] }
+
 // SignatureBase builds the RFC 9421 signature base for the covered components above.
 func SignatureBase(r *http.Request, digest, params string) string {
 	q := "?" + r.URL.RawQuery

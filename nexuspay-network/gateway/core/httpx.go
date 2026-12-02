@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/chaincode/model"
@@ -64,17 +65,31 @@ func Accepted(w http.ResponseWriter, ref string) {
 
 // LedgerError maps a chaincode error to an HTTP answer.
 func LedgerError(w http.ResponseWriter, err error) {
+	code := beCode.FindString(err.Error()) // operations codes BE901–BE913 carried in the chaincode error
+	pick := func(def string) string {
+		if code != "" {
+			return code
+		}
+		return def
+	}
 	switch {
+	case IsConflict(err):
+		APIError(w, http.StatusConflict, pick("BE912"), "CONFLICT", trimErr(err))
+	case code == "BE902":
+		w.Header().Set("Retry-After", "60")
+		APIError(w, http.StatusConflict, code, "REPORT_NOT_READY", trimErr(err))
 	case IsInvalid(err):
-		APIError(w, http.StatusBadRequest, "TE001", "INVALID_REQUEST", trimErr(err))
+		APIError(w, http.StatusBadRequest, pick("TE001"), "INVALID_REQUEST", trimErr(err))
 	case IsForbidden(err):
 		APIError(w, http.StatusForbidden, "AE003", "FORBIDDEN", trimErr(err))
 	case IsNotFound(err):
-		APIError(w, http.StatusNotFound, "TE001", "NOT_FOUND", trimErr(err))
+		APIError(w, http.StatusNotFound, pick("TE001"), "NOT_FOUND", trimErr(err))
 	default:
 		APIError(w, http.StatusInternalServerError, "TE099", "INTERNAL_ERROR", "the ledger could not process the request")
 	}
 }
+
+var beCode = regexp.MustCompile(`BE9[0-9]{2}`)
 
 func trimErr(err error) string {
 	s := err.Error()

@@ -35,6 +35,7 @@ Concretely, on this branch the hub:
    - opens Service Desk tickets (no answer after 1 hour, still PDNG after 24 hours)
    - records the camt.029 answer to a cancellation
    - links **returns** to their original payment
+10. **Reports:** each IPS gets its daily **camt.054** and each FXP its daily report, closed automatically after each Nexus Day. The hub also serves the operational data feed, track and trace, FXP summaries and **service requests**.
 
 Personal data (names, accounts, proxies) never goes into shared ledger state. Full messages are stored only in the private data collection of the IPS they belong to. The gateways keep no database; every payment, quote, lookup and timer is on the ledger.
 
@@ -46,7 +47,7 @@ Personal data (names, accounts, proxies) never goes into shared ledger state. Fu
 | 2 | Proxy and account lookups (acmt.023 / acmt.024) | ✅ done |
 | 3 | FXP rates by account, tiers, PSP relationships, PSP own FX, reference data APIs | ✅ done |
 | 4 | pacs.028 status requests, investigations and tickets, camt.029, returns | ✅ done |
-| 5 | Daily camt.054 and FXP reports, operational feed, track and trace, service requests | planned |
+| 5 | Daily camt.054 and FXP reports, operational feed, track and trace, service requests | ✅ done |
 
 ## Endpoints at a glance
 
@@ -54,8 +55,8 @@ Personal data (names, accounts, proxies) never goes into shared ledger state. Fu
 |---|---|---|
 | Source IPS | `POST /v1/iso20022/pacs008`, `POST /v1/iso20022/acmt023`, `POST /v1/iso20022/pacs028`, `GET /v1/quotes`, `GET /v1/fee-formulas/…`, `GET /v1/fees-and-amounts/…` | source |
 | Destination IPS | `POST /v1/iso20022/pacs002`, `POST /v1/iso20022/acmt024`, `POST /v1/iso20022/camt029` | destination |
-| FXP | `/v1/rates`, `/v1/tiers`, `/v1/relationships/…` | source |
-| Any participant | `GET /v1/countries[/{code}]`, `…/address-types-and-inputs`, `/v1/fin-insts/…`, `POST /v1/iso20022/admi002`, `GET /v1/connectivity/heartbeat` | both |
+| FXP | `/v1/rates`, `/v1/tiers`, `/v1/relationships/…`, `/v1/fxp-transaction-report`, `/v1/fxp-transaction-summary`, `/v1/fxp-track-and-trace/{uetr}` | source |
+| Any participant | `GET /v1/countries[/{code}]`, `…/address-types-and-inputs`, `/v1/fin-insts/…`, `POST /v1/iso20022/admi002`, `GET /v1/connectivity/heartbeat`, `/v1/operational-transactions`, `/v1/track-and-trace/{uetr}`, `/v1/camt054`, `POST /v1/service-requests` | both |
 
 The hub sends to each IPS: pacs.008, pacs.002, acmt.023, acmt.024, camt.056, pacs.028 and admi.002, at `<endpoint>/iso20022/<message>`. It sends to each FXP: `PAYMENT_COMPLETED` at `<endpoint>/v1/nexus/payment-notifications`.
 

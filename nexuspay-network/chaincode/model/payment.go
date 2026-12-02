@@ -229,6 +229,9 @@ func SubmitPayment(c *Ctx) (Result, error) {
 			if err := c.put(c.key("payment", p.UETR), pay); err != nil {
 				return Result{}, err
 			}
+			if err := c.S.PutState(dayKey(c, c.Now, p.UETR), []byte{1}); err != nil {
+				return Result{}, err
+			}
 			if err := c.S.PutState(c.key("msgid", mid.Sender, p.MsgID), []byte(p.UETR)); err != nil {
 				return Result{}, err
 			}
@@ -382,6 +385,7 @@ func SubmitPayment(c *Ctx) (Result, error) {
 		func() error { return c.keepIn(src.IPSMSP, p.MsgID, data) },
 		func() error { return c.out(ev, dst.IPSMSP, "destination", "pacs.008", destID, p.UETR, outXML) },
 		func() error { return c.put(c.key("payment", p.UETR), pay) },
+		func() error { return c.S.PutState(dayKey(c, c.Now, p.UETR), []byte{1}) },
 		func() error { return c.S.PutState(investigateKey(c, pay.InvestigateAt, p.UETR), []byte{1}) },
 		func() error { return c.S.PutState(c.key("msgid", mid.Sender, p.MsgID), []byte(p.UETR)) },
 		func() error { return c.S.PutState(deadlineKey(c, deadline, p.UETR), []byte{1}) },

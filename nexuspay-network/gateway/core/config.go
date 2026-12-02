@@ -77,7 +77,13 @@ type Config struct {
 		Timeout  Duration `json:"timeout"`
 		Attempts int      `json:"attempts"`
 	} `json:"delivery"`
-	CheckpointDir string   `json:"checkpointDir"` // where the event position is kept
+	CheckpointDir string `json:"checkpointDir"` // where the event position is kept
+	// Reports: public base URL for download links, and the env var holding the secret that signs
+	// links and feed cursors (share it across replicas).
+	Reports struct {
+		BaseURL   string `json:"baseUrl"`
+		SecretEnv string `json:"secretEnv"`
+	} `json:"reports"`
 	TimerInterval Duration `json:"timerInterval"` // how often ExpireDue runs (default "1s")
 }
 

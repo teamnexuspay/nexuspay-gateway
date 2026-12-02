@@ -6,7 +6,7 @@
 
 Part of the **NexusPay** proof of concept: a multilateral instant cross-border payment scheme that implements the BIS Innovation Hub **Project Nexus** specification on **Hyperledger Fabric**. Drunix's own code in this repository is unchanged; everything NexusPay-specific is in this folder.
 
-**Status:** phases 1–4 of 5 implemented (payments, lookups, pricing and reference data, investigations) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
+**Status:** all five phases implemented (payments, lookups, pricing and reference data, investigations, operations) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
 
 ---
 
@@ -155,6 +155,14 @@ sequenceDiagram
     Note over L: 1 h silence or 24 h PDNG: Service Desk ticket (event, ledger, log)
 ```
 
+### 2.6 Operations and reconciliation
+
+Every IPS and FXP reconciles against the same committed ledger:
+- After each Nexus Day ends (00:00 at UTC+08:00, plus 5 minutes), the destination module's timer closes the day. It builds one **camt.054** per IPS and one **FXP transaction report** per FXP, and keeps them in each participant's private collection.
+- Participants fetch a manifest with a short-lived, signed download link.
+- During the day they use the **operational data feed**, **track and trace** (by UETR), the **FXP summary** and **FXP track and trace**.
+- Cases go to the Service Desk through **service requests**.
+
 ## 3. Network
 
 ### 3.1 Organisations
@@ -176,7 +184,7 @@ sequenceDiagram
 | Channel | `nexuspay`, all six application organisations (profile `NexusPayChannel` in `configtx/configtx.yaml`) |
 | Chaincode | `nexuspay` (Go, this folder), chaincode-as-a-service with Drunix's `ccaas_builder` |
 | Endorsement policy | `AND('NexusPayMSP.peer', OR('SourceIPSMSP.peer', 'DestinationIPSMSP.peer', 'FXPMSP.peer'))` |
-| Private data | `pdc_SourceIPSMSP`, `pdc_DestinationIPSMSP` (`collections/collections_config.json`): members are that IPS and `NexusPayMSP`, `memberOnlyRead: true`, `memberOnlyWrite: false` (a source transaction writes into the destination's collection) |
+| Private data | `pdc_SourceIPSMSP`, `pdc_DestinationIPSMSP`, `pdc_FXPMSP` (the FXP's reports) (`collections/collections_config.json`): members are that IPS and `NexusPayMSP`, `memberOnlyRead: true`, `memberOnlyWrite: false` (a source transaction writes into the destination's collection) |
 | Block cutting | `BatchTimeout` 500 ms (Drunix sample: 2 s), so ledger writes fit well inside the 60-second window |
 | State database | YugabyteDB (Drunix `network.sh -s yugabyte`) |
 | Gateway peer | The gateway must connect to a `NexusPayMSP` peer, which is a member of every collection |
@@ -263,6 +271,21 @@ Each call runs as the calling FXP's own organisation, so an FXP only sees and ch
 
 Responses use the spec's shapes: `RateResponse` (`id`, `fxpId`, `sourceIAAccount`, `destinationIAAccount`, `sourceCurrency`, `destinationCurrency`, `sourceIps`, `destinationIps`, `rate`, `createdDateTime`, `isExpired`, `expiryDateTime`), `TierResponse`, and the relationship record.
 
+### 4.5 Operation APIs (spec 11.9, 11.12)
+
+Responses carry `Cache-Control: no-store`; data is read from the ledger as the caller, so a participant sees only its own payments. Nexus Day = UTC+08:00.
+
+| Endpoint | Caller | Returns |
+|---|---|---|
+| `GET /v1/operational-transactions?fromDate&toDate[&direction&status&statusSource&pspId&sendingIpso&receivingIpso&pendingAgeBucket&pageSize]` | IPS | `TransactionPage`: `authoritative:false`, `items`, `returnedCount`, `dataAsOf`, `evaluatedAt`, `dataQuality`, `nextCursor` (continuation sends only `cursor`, signed, 15 min), `cursorExpiresAt`. At most 31 days; `pageSize` 1–2,500. Each item: status, statusSource (`NEXUS`/`DESTINATION`), times, rejection or pending reason and age, entry/destination amounts, credit/debit, direction, bank transaction code (`PMNT`/`IRCT` or `RRCT`/`XBCT`), references, the two charges (`SPSP`, `DPSP`), agents; no names, addresses, proxies or remittance data |
+| `GET /v1/track-and-trace/{uetr}` | IPS | `TrackAndTraceResult`: status as Nexus sees it (`ACCC`, `RJCT`, `PDNG`, `BLCK`; never ACWP), statusSource, acceptedAt, updatedAt, finalStatusAt, rejectionReason, pendingReason (`AWAITING_DESTINATION_RESPONSE`, `UNDER_INVESTIGATION`, `DESTINATION_PROCESSING` + destinationReasonCode). `404 BE904` for absent and not entitled alike |
+| `GET /v1/camt054?date=YYYYMMDD` | IPS | Manifest: `manifestVersion`, `reportType CAMT054`, participant, `nexusDay`, `closeVersion` (highest), period, `totals` per status, `files[]` with `SHA512` and `SHA256` checksums and a `url` valid 300 s. `409 BE902` (with `Retry-After`) before the day is closed, `404 BE901` if none |
+| `GET /v1/fxp-transaction-report?date=YYYYMMDD` | FXP | The same for the FXP (`FXPTXN`, completed payments only, `totals.ACCC`) |
+| `GET /v1/reports/download/{name}?expires&sig` | the report's participant | The camt.054 XML (link signed with the gateway's report secret, bound to the participant) |
+| `GET /v1/fxp-transaction-summary?fromDate&toDate` | FXP | `corridors[]` (count, total source and destination amounts) and `currencies[]` (`amountReceived`, `amountPaidOut`, `netAmount`) for completed payments |
+| `GET /v1/fxp-track-and-trace/{uetr}` | FXP | A completed payment priced with its rates, fields as in `PAYMENT_COMPLETED` (recovers a missed callback); `404 BE904` otherwise |
+| `POST /v1/service-requests` | IPS, FXP | `Idempotency-Key` (UUID v4) required, JSON ≤ 64 KiB, optional `Content-Digest`. Category and request code from the spec's catalogue, recipient `NGO`/`NGP`/`IPSO`/`FXP` (FXPs: NGO or NGP only), `subject` ≤ 200, `description` ≤ 10,000, payload rules (`uetr` for recalls and information requests). `202 {requestId, status: ACCEPTED, acceptedAt}`; a replay returns the same receipt; same key, other content: `409 BE912` |
+
 ## 5. Chaincode `nexuspay`
 
 ### 5.1 Functions
@@ -291,6 +314,10 @@ Responses use the spec's shapes: `RateResponse` (`id`, `fxpId`, `sourceIAAccount
 | `RequestStatus` | source IPS | The pacs.028 (transient field `pacs028`): section 5.5 |
 | `RecordResolution` | destination IPS | The camt.029 (transient field `camt029`): section 5.5 |
 | `GetReturnTrace`, `ListTickets` | parties / hub and the ticket's IPS | A payment with its original or returns; Service Desk tickets |
+| `ListTransactions` | parties | The caller's payments for a range of Nexus Days (≤ 31) |
+| `CloseDay`, `ReportParticipants` | hub | Build one participant's report for a closed Nexus Day (section 5.6); the IPSs and FXPs to report to |
+| `GetManifest`, `GetReportFile` | the report's participant (or hub) | Manifest; the file from the caller's own collection |
+| `SubmitServiceRequest` | IPS, FXP | Idempotent Service Desk request |
 | `GetCountry`, `ListCountries`, `GetQuote`, `GetFeeFormula`, `GetPayment`, `GetLookup`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
 
 ### 5.2 Payment rules, in order
@@ -390,7 +417,19 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 
 The timers read committed state, so `ExpireDue` never investigates a payment it changed earlier in the same transaction; that payment waits for the next run.
 
-### 5.6 Keys and events
+### 5.6 Daily reports
+
+| Rule | Value |
+|---|---|
+| Nexus Day | 00:00:00.000–23:59:59.999 at UTC+08:00; a payment belongs to the day Nexus accepted it (`pday~<YYYYMMDD>~<uetr>`) |
+| When | The destination module (with the hub identity) closes the previous day 5 minutes after it ends; one `CloseDay` per IPS and FXP, so each transaction reads only that participant's collection |
+| IPS camt.054 | Every payment the IPS sent (DBIT, source amount) or received (CRDT, destination amount), status `ACCC`/`RJCT`/`PDNG`/`BLCK` in `Sts/Prtry`, booking time for ACCC and BLCK, references, instructed and transaction amounts with the exchange rate, both PSP charges, debtor and creditor accounts (from the IPS's own copy of the pacs.008), `RRCT` and `LclInstrm RTR` for returns |
+| FXP report | Completed payments priced with its rates: source amount received, rate, both legs' PSPs, its IA accounts at the two SAPs |
+| Versions | Closing again publishes a new `closeVersion` only if the content changed (corrections are new versions, never edits) |
+| File name | `NEXUS_<CAMT054\|FXPTXN>_<participant BIC>_<YYYYMMDD>_v<closeVersion>_1.xml`, checksums SHA-512 and SHA-256 |
+| Not implemented | OpenPGP signing and encryption of the files (served over mTLS instead) |
+
+### 5.7 Keys and events
 
 | Key | Contents |
 |---|---|
@@ -404,6 +443,8 @@ The timers read committed state, so `ExpireDue` never investigates a payment it 
 | `tier~<fxp>~<ccy>~<threshold>` / `tierhist~<id>`, `rel~<fxp>~<psp>` | Tiers, relationships |
 | `addrtypes~<country>`, `sap~<country>~<agent>`, `ownfx~<country>~<psp>~<dstCountry>~<ccy>` | Address types, SAPs, own-FX accounts |
 | `invest~<ms>~<uetr>`, `ticket~<uetr>~<reason>` | Investigation timer index, Service Desk tickets |
+| `pday~<YYYYMMDD>~<uetr>`, `manifest~<type>~<msp>~<day>`, `svcreq~<msp>~<key>` | Nexus Day index, report manifests, service requests |
+| `report~<name>` in `pdc_<participant>` | Report files (private) |
 | `msg~<msgId>` in `pdc_<IPS MSP>` | Full ISO 20022 messages (private) |
 
 A transaction emits at most one chaincode event, `nexuspay`. It is JSON with `type` and `txId`, plus:
@@ -431,6 +472,7 @@ A transaction emits at most one chaincode event, `nexuspay`. It is JSON with `ty
 | `orgs[]` | Served organisations: `msp`, `roles` (`source`, `destination`, `fxp`), `clientCertSha256[]`, `certPath`/`keyPath` (Fabric identity), `endpoint` (base URL of its receiving endpoints), and for an FXP `callbackKeyId` and `callbackSecretEnv` |
 | `delivery.cert`, `key`, `ca`, `timeout` (`"10s"`), `attempts` | Client certificate and policy for outgoing deliveries |
 | `checkpointDir` | Where event checkpoints are kept (one per module) |
+| `reports.baseUrl`, `reports.secretEnv` | Public base URL for report download links; env var with the secret that signs links and feed cursors (the same on every replica) |
 | `timerInterval` | How often `ExpireDue` runs (`"1s"`) |
 
 The gateway signs each organisation's transactions with that organisation's key (custodial). On AWS, mount the keys from Secrets Manager or use an HSM. Chaincode: `CHAINCODE_SERVER_ADDRESS`, `CHAINCODE_ID`, `CHAINCODE_TLS_DISABLED`, `CHAINCODE_TLS_KEY`, `CHAINCODE_TLS_CERT`, `CHAINCODE_CLIENT_CA_CERT`.
@@ -440,7 +482,7 @@ The gateway signs each organisation's transactions with that organisation's key 
 ```bash
 cd nexuspay-network
 go test ./nexus/... ./chaincode/model ./gateway/core ./gateway/e2e   # no network or Fabric needed
-go mod tidy          # first build with network access: creates go.sum (commit it)
+go mod download      # go.sum is committed
 go build ./...
 ```
 
@@ -449,8 +491,8 @@ go build ./...
 | `nexus/xsd` | Validator vs libxml2 corpus, parser hardening |
 | `nexus/iso` | Transformations and builders against the contract samples |
 | `nexus/money`, `nexus/ids` | Worked example amounts, rounding, Message IDs |
-| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups, tiers, relationships, own FX, directory, pacs.028 both ways, investigation schedule and tickets, camt.029, returns |
-| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, FXP and reference APIs, ETags, pacs.028 and camt.029, seed files |
+| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups, tiers, relationships, own FX, directory, pacs.028 both ways, investigation schedule and tickets, camt.029, returns, Nexus Day listing and visibility, camt.054 and FXP reports with versions, service requests |
+| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, FXP and reference APIs, ETags, pacs.028 and camt.029, operational feed, track and trace, day close by the timer with download, FXP summary and track and trace, service requests, seed files |
 
 ```bash
 # Drunix test network with YugabyteDB, chaincode as a service
@@ -514,11 +556,10 @@ nexuspay-network/
 | 2 | Proxy and account lookups (acmt.023 / acmt.024) | done |
 | 3 | Reference data APIs, FXP tiers and PSP relationships, rates by IA account, PSPs' own FX | done |
 | 4 | Investigations: pacs.028 status requests, camt.056 / camt.029, returns, overdue NORM payments | done |
-| 5 | Operations: camt.054, transaction lists, track and trace, FXP reports | planned |
+| 5 | Operations: camt.054, transaction lists, track and trace, FXP reports, service requests | done |
 
 **Not verified yet.**
-- The Fabric-dependent packages (`chaincode/contract`, `gateway/fabric`, `cmd/*`) have been type-checked only against stand-ins for the Fabric libraries; they still need a run on a live Drunix network.
-- `go.sum` will be created by the first `go mod tidy` with network access.
+- The Fabric-dependent packages (`chaincode/contract`, `gateway/fabric`, `cmd/*`) now build against the real Fabric libraries (`go.sum` committed), but they still need a run on a live Drunix network.
 
 ## 12. References
 

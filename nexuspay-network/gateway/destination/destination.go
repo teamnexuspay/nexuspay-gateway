@@ -37,6 +37,9 @@ type Module struct {
 	// least one destination gateway deployment).
 	HubMSP   string
 	Interval time.Duration
+	// CloseAfter is how long after a Nexus Day ends the daily reports are closed (default 5 min).
+	CloseAfter time.Duration
+	Now        func() time.Time
 	// Tickets, if set, forwards Service Desk tickets (e.g. to a ticketing system); they are also
 	// logged and kept on the ledger (ListTickets).
 	Tickets func(context.Context, model.Ticket) error
@@ -83,11 +86,18 @@ func (m *Module) timer(ctx context.Context) {
 	}
 	t := time.NewTicker(iv)
 	defer t.Stop()
+	closed, lastDigest := "", time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		now := m.now()
+		closed = m.closeDays(ctx, now, closed)
+		if now.Sub(lastDigest) >= 6*time.Hour {
+			m.digest(ctx, now)
+			lastDigest = now
 		}
 		for i := 0; i < 20; i++ { // drain a backlog in batches of 50
 			b, err := m.L.Submit(ctx, m.HubMSP, "ExpireDue", []string{"50"}, nil)
@@ -103,6 +113,64 @@ func (m *Module) timer(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (m *Module) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+// closeDays publishes yesterday's reports once the Nexus Day has ended (plus CloseAfter): one
+// CloseDay per IPS and FXP. Closing again is harmless: an unchanged day keeps its version.
+func (m *Module) closeDays(ctx context.Context, now time.Time, closed string) string {
+	after := m.CloseAfter
+	if after == 0 {
+		after = 5 * time.Minute
+	}
+	day := model.NexusDay(now.Add(-after).Add(-24 * time.Hour))
+	if day == closed {
+		return closed
+	}
+	b, err := m.L.Evaluate(ctx, m.HubMSP, "ReportParticipants")
+	if err != nil {
+		m.Log.Warn("listing report participants failed", "err", err)
+		return closed
+	}
+	var msps []string
+	if json.Unmarshal(b, &msps) != nil {
+		return closed
+	}
+	for _, p := range msps {
+		in, _ := json.Marshal(model.CloseDayInput{Day: day, Participant: p})
+		if _, err := m.L.Submit(ctx, m.HubMSP, "CloseDay", []string{string(in)}, nil); err != nil {
+			m.Log.Warn("closing the Nexus Day failed; retrying next tick", "day", day, "participant", p, "err", err)
+			return closed
+		}
+	}
+	m.Log.Info("Nexus Day closed", "day", day, "participants", len(msps))
+	return day
+}
+
+// digest logs the unresolved payments of the last two Nexus Days (the six-hourly digest,
+// information only).
+func (m *Module) digest(ctx context.Context, now time.Time) {
+	b, err := m.L.Evaluate(ctx, m.HubMSP, "ListTransactions", model.NexusDay(now.Add(-24*time.Hour)), model.NexusDay(now))
+	if err != nil {
+		return
+	}
+	var ps []model.Payment
+	if json.Unmarshal(b, &ps) != nil {
+		return
+	}
+	open := 0
+	for _, p := range ps {
+		if !p.Status.Final() {
+			open++
+		}
+	}
+	m.Log.Info("unresolved payments digest", "open", open, "total", len(ps))
 }
 
 // Handle delivers one event's destination-side messages.

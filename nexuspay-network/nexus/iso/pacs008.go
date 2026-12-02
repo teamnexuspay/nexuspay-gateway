@@ -33,6 +33,7 @@ type Pacs008 struct {
 	InstgAgt, InstdAgt, DbtrAgt, CdtrAgt      Agent
 	IntrmyAgt1, IntrmyAgt2, FXAgent           Agent
 	IntrmyAgt1Acct, IntrmyAgt2Acct, CdtrAcct  Account
+	DbtrAcct                                  Account
 	DebtorName, CreditorName                  string // personal data: never written to shared ledger state
 	LocalInstrument                           string // PmtTpInf/LclInstrm/Cd: INST, RTR (a return) or POS
 	OriginalUETR                              string // a return's "NexusOrgnlUETR:<uuid>" reference, if any
@@ -83,7 +84,7 @@ func ReadPacs008(root *xsd.Node) Pacs008 {
 		DbtrAgt: ReadAgent(t.Child("DbtrAgt")), CdtrAgt: ReadAgent(t.Child("CdtrAgt")),
 		IntrmyAgt1: ReadAgent(t.Child("IntrmyAgt1")), IntrmyAgt2: ReadAgent(t.Child("IntrmyAgt2")),
 		IntrmyAgt1Acct: ReadAccount(t.Child("IntrmyAgt1Acct")), IntrmyAgt2Acct: ReadAccount(t.Child("IntrmyAgt2Acct")),
-		CdtrAcct:   ReadAccount(t.Child("CdtrAcct")),
+		CdtrAcct: ReadAccount(t.Child("CdtrAcct")), DbtrAcct: ReadAccount(t.Child("DbtrAcct")),
 		DebtorName: t.Value("Dbtr/Nm"), CreditorName: t.Value("Cdtr/Nm"),
 		LocalInstrument: t.Value("PmtTpInf/LclInstrm/Cd"), OriginalUETR: returnRef(t),
 	}
