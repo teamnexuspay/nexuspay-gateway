@@ -147,7 +147,9 @@ func SubmitLookup(c *Ctx) (Result, error) {
 	fwd := iso.Forward{Now: c.Now, Gateway: dst.GatewayID}
 	switch {
 	case r.Proxy():
-		if !dst.acceptsProxy(r.ProxyType) {
+		if ok, err := c.proxyAccepted(dst, r.ProxyType); err != nil {
+			return Result{}, err
+		} else if !ok {
 			return negative("FF01")
 		}
 		fwd.Assignee = dst.Directory()

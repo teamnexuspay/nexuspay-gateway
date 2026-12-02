@@ -6,7 +6,7 @@
 
 Part of the **NexusPay** proof of concept: a multilateral instant cross-border payment scheme that implements the BIS Innovation Hub **Project Nexus** specification on **Hyperledger Fabric**. Drunix's own code in this repository is unchanged; everything NexusPay-specific is in this folder.
 
-**Status:** phases 1–2 of 5 implemented (payments, lookups) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
+**Status:** phases 1–3 of 5 implemented (payments, lookups, pricing and reference data) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
 
 ---
 
@@ -60,7 +60,7 @@ If the Destination IPS does not answer a **HIGH** priority payment within its wi
 ```mermaid
 flowchart LR
   SIPS[Source IPS] -- "M2 pacs.008, acmt.023, quotes" --> SRC
-  FXP[FX Provider] -- "M8 rates" --> SRC
+  FXP[FX Provider] -- "M8 rates, tiers, relationships" --> SRC
   subgraph GW["NexusPay gateway (Go, stateless)"]
     SRC[gateway/source]
     DST[gateway/destination]
@@ -125,6 +125,12 @@ sequenceDiagram
     L-->>SG: event: acmt.024 for the Source IPS
     SG->>SI: POST /iso20022/acmt024
 ```
+
+### 2.4 Pricing: rates, tiers, relationships and own FX
+
+An FXP publishes a **base rate** per corridor, keyed by its intermediary-agent (IA) accounts at the two SAPs. It can add **tier improvements**: basis points for payments at or above a source-currency threshold. The operator creates **FXP–PSP relationships**; an FXP quotes only to PSPs it has one with, and can set a **PSP improvement** on each. A quote applies the highest tier the amount reaches plus the PSP improvement. For example, 5 bps + 3 bps on 1.37740000 gives 1.37850192.
+
+A Source PSP that holds destination currency at a Destination SAP can be **its own FXP**. It sends a pacs.008 with no `QtId`, its own rate, itself as `IntrmyAgt1`, and the registered SAP account as `IntrmyAgt2`. It gets the amounts it must show the Sender from `GET /v1/fees-and-amounts`.
 
 ## 3. Network
 
@@ -201,12 +207,34 @@ The FXP notification (spec 11.11) is signed with **HMAC-SHA256** per RFC 9421: `
 
 | Endpoint | Module | Caller | Returns |
 |---|---|---|---|
-| `GET /v1/countries`, `GET /v1/countries/{code}` | both | participants | `countryCode`, `name`, `currencies[]` (`currencyCode`, `decimalPlaces`, `maxAmount`, `minAmount`), `supportedInstructionPriorities`, `sla` (timeouts in s) |
+| `GET /v1/countries`, `GET /v1/countries/{code}` | both | participants | `countryCode`, `name`, `currencies[]` (`currencyCode`, `decimalPlaces`, `maxAmount`, `minAmount`), `requiredMessageElements`, `supportedInstructionPriorities`, `sla` (timeouts in s) |
+| `GET /v1/countries/{code}/address-types-and-inputs` | both | IPSs | Address types with inputs (regex, placeholder, `iso20022XPath` for acmt.023 and pacs.008) |
+| `GET /v1/fin-insts[/{role}]` | both | participants | `{finInsts[], nextCursor}`, role `psp`/`fxp`/`sap`/`any`, ordered by country then name, 20 per page |
+| `GET /v1/fin-insts/any/{BICFI\|LEI\|otherId}/{id}` | both | participants | One institution; `BE019` unsupported type, `BE020` not found |
+| `GET /v1/countries/{code}/fin-insts/{role}` | both | participants | Plain array, for a Destination PSP drop-down |
 | `GET /v1/quotes?sourceCountry&sourceCurrency&destinationCountry&destinationCurrency&amountCurrency&amount&finInstIdType&finInstId` | source | Source IPS (for its PSP) | `quoteRequestId` and one quote per eligible FXP: `quoteId`, `issuedDateTime`, `expiryDateTime` (+600 s), `fxpFinInstId`, `exchangeRate`, `debtorAgent`, `intermediaryAgent1/2(+Account)`, `creditorAgent{interbankSettlementAmount, chargesAmount, creditorAccountAmount}` |
-| `GET /v1/fee-formulas/destination-agent-fee/{country}/{currency}` | source | Source IPS | The fee formula (`nominalFee`, `percentageFee`) |
-| `POST /v1/rates` | source | FXP | `{sourceCountry, sourceCurrency, destinationCountry, destinationCurrency, rate}` (exactly 8 decimals); replaces the live rate |
-| `DELETE /v1/rates` | source | FXP | Same corridor body: withdraws the live rate (issued quotes stay valid 600 s) |
+| `GET /v1/fee-formulas/destination-agent-fee/{country}/{currency}` | source | Source IPS | `countryCode`, `nominalFee{amount,currency}`, `percentageFee`, `validTo` (next 23:59:59+08:00) |
+| `GET /v1/fees-and-amounts/{src}/{srcCcy}/{dst}/{dstCcy}/{amtCcy}/{amount}/{rate}?finInstIdType&finInstId` | source | Source IPS (PSP doing its own FX) | `debtorAgent`, `creditorAgent` amounts for the PSP's rate; stateless, no quote ID |
 | `GET /v1/connectivity/heartbeat` | both | anyone | `200 UP` when the ledger answers, `503 DEGRADED` otherwise |
+
+Reference data responses carry an `ETag` and `Cache-Control: max-age=300`, and answer `304` to a matching `If-None-Match`.
+
+### 4.4 FXP APIs (spec 11.10)
+
+Each call runs as the calling FXP's own organisation, so an FXP only sees and changes its own data.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /v1/rates` | `{sourceIAAccount, destinationIAAccount, rate}`: IA accounts as `{addressTypeCode: IBAN\|ACCT, fields: {iban \| accountNumber[, finInstId]}}`, resolved against the FXP's registered accounts (the corridor form `{sourceCountry, …, rate}` is also accepted). Supersedes the live rate for the pair |
+| `GET /v1/rates` | Live rates, or `includeExpired=true` (needs `limit`) for 13 months of history; filters `sourceCurrency`, `destinationCurrency`, `sourceIps`, `destinationIps`; `limit` ≤ 100, `cursor`; returns `{items, nextCursor}` |
+| `GET /v1/rates/count` | `{count}` |
+| `DELETE /v1/rates/{id}` | Withdraw a live rate; issued quotes are honoured for their 600 s |
+| `POST /v1/tiers` | `{sourceCurrency, threshold, improvementBps}`: replaces the tier with the same currency and threshold |
+| `GET /v1/tiers`, `/v1/tiers/count`, `GET /v1/tiers/{id}`, `DELETE /v1/tiers/{id}` | List, count, read, withdraw |
+| `GET /v1/relationships/fxps/{fxpId}/psps[/{pspId}]` | The FXP's relationships (created by the operator) |
+| `PUT /v1/relationships/fxps/{fxpId}/psps/{pspId}` | `{pspImprovementBps}` (0 removes the improvement) |
+
+Responses use the spec's shapes: `RateResponse` (`id`, `fxpId`, `sourceIAAccount`, `destinationIAAccount`, `sourceCurrency`, `destinationCurrency`, `sourceIps`, `destinationIps`, `rate`, `createdDateTime`, `isExpired`, `expiryDateTime`), `TierResponse`, and the relationship record.
 
 ## 5. Chaincode `nexuspay`
 
@@ -215,16 +243,24 @@ The FXP notification (spec 11.11) is signed with **HMAC-SHA256** per RFC 9421: `
 | Function | Caller | What it does |
 |---|---|---|
 | `Configure` | operator, once | Records the hub organisation |
-| `PutCountry` | hub | Country reference data: currencies, IPS MSP and BIC, clearing system code, gateway BIC, min/max amounts, HIGH support, timeouts, destination fee formulas, `proxyTypes`, `proxyDirectoryAgent` (one IPS per country) |
+| `PutCountry` | hub | Country reference data: currencies, IPS MSP and BIC, clearing system code, gateway BIC, min/max amounts, HIGH support, timeouts, destination fee formulas, `proxyTypes`, `proxyDirectoryAgent`, `requiredMessageElements` (one IPS per country) |
 | `PutFXP`, `PutFXPAccount` | hub | Register an FXP and its accounts at the SAPs (the intermediary agents a pacs.008 must name) |
 | `PutPSP` | hub or the country's IPS | Onboard a PSP (only active PSPs can send or receive); `accountResolution` if it answers acmt.023 |
 | `PublishRate`, `WithdrawRate` | FXP | Base rate per corridor (exactly 8 decimals); history is kept, a withdrawal is a new state |
-| `CreateQuotes` | source IPS | One quote per eligible FXP, valid 600 s against block time, capped to both countries' maximums |
+| `CreateQuotes` | source IPS | One quote per eligible FXP, valid 600 s against block time, capped to both countries' maximums, only for FXPs with a relationship, with tier and PSP improvements |
 | `SubmitPayment` | source IPS | The source pacs.008 (transient field `pacs008`): section 5.2 |
 | `RecordStatus` | destination IPS | The destination pacs.002 (transient field `pacs002`): first response wins; PDNG only for NORM; ACWP shown to the source as ACCC; FctvIntrBkSttlmDt required for ACCC/ACWP and absent for RJCT |
 | `ExpireDue` | hub (destination gateway, every second) | Payments past their window: HIGH → camt.056 DS24 + RJCT AB05; NORM → overdue; lookups → negative acmt.024 NORR |
 | `SubmitLookup` | source IPS | The acmt.023 (transient field `acmt023`): section 5.4 |
 | `RecordLookupReport` | destination IPS | The acmt.024 (transient field `acmt024`): section 5.4 |
+| `PutTier`, `WithdrawTier`, `GetTier`, `ListTiers` | FXP | Tier improvements |
+| `PutRelationship`, `EndRelationship` | hub | FXP–PSP relationships |
+| `SetPSPImprovement`, `GetRelationship`, `ListRelationships` | FXP | PSP improvement and reads |
+| `ListRates`, `WithdrawRateByID` | FXP | Rate history and withdrawal by ID |
+| `PutAddressTypes`, `GetAddressTypes` | country's IPS or hub / anyone | Address types and inputs |
+| `PutSAP`, `ListInstitutions` | hub / anyone | SAP registry; the PSP, FXP and SAP directory |
+| `PutOwnFXAccount` | source country's IPS or hub | A Source PSP's account at a Destination SAP for its own FX |
+| `FeesAndAmounts` | source IPS | Amounts for a PSP's own rate (read-only) |
 | `GetCountry`, `ListCountries`, `GetQuote`, `GetFeeFormula`, `GetPayment`, `GetLookup`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
 
 ### 5.2 Payment rules, in order
@@ -243,7 +279,7 @@ The FXP notification (spec 11.11) is signed with **HMAC-SHA256** per RFC 9421: `
 | 1 | `DUPL` | Message ID (per sender) or UETR already used |
 | 2 | `BE19` | `ChrgBr` is not `DEBT` |
 | 3 | `CURR` | Settlement currency not the source country's; `UnitCcy`/`QtdCcy` not the quote's |
-| 4 | `AGNT` | No `QtId` (a PSP's own FX arrives in phase 3) |
+| 4 | own FX: `RC11`, `AGNT` | No `QtId`: the Source PSP is its own FXP. `IntrmyAgt1` must be itself (with its account), `IntrmyAgt2`/`Acct` a registered own-FX account (else `RC11`), and any `FXAgt` itself (else `AGNT`); its rate is applied as given |
 | 5 | `FF02` | Unknown quote, or a quote for another source country |
 | 6 | `DS04` | Quote expired (600 s, against block time) |
 | 7 | `AM09` | Rate or source settlement amount differs from the quote |
@@ -295,7 +331,7 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 | `DUPL` | Verification ID already used: the original answer stands, no new lookup |
 | `RC03` | Source PSP not an active onboarded PSP |
 | `AGNT` | Unknown destination country, or the source country itself |
-| `FF01` | Proxy type not accepted by the destination (`proxyTypes`) |
+| `FF01` | Proxy type not accepted by the destination (its address types, else `proxyTypes`) |
 | `RC04` / `BNOR` | Destination PSP unknown / not active |
 | `AB08` | Account lookup at a PSP that does not verify accounts |
 | `NORR` | Nobody answered within the destination's window |
@@ -319,6 +355,8 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 | `msgid~<sender>~<msgId>` | Replay protection |
 | `deadline~<ms>~<uetr>` | Timer index |
 | `lookup~<verificationId>`, `ldeadline~<ms>~<id>` | Lookups and their timer index |
+| `tier~<fxp>~<ccy>~<threshold>` / `tierhist~<id>`, `rel~<fxp>~<psp>` | Tiers, relationships |
+| `addrtypes~<country>`, `sap~<country>~<agent>`, `ownfx~<country>~<psp>~<dstCountry>~<ccy>` | Address types, SAPs, own-FX accounts |
 | `msg~<msgId>` in `pdc_<IPS MSP>` | Full ISO 20022 messages (private) |
 
 A transaction emits at most one chaincode event, `nexuspay`. It is JSON with `type` and `txId`, plus:
@@ -363,8 +401,8 @@ go build ./...
 | `nexus/xsd` | Validator vs libxml2 corpus, parser hardening |
 | `nexus/iso` | Transformations and builders against the contract samples |
 | `nexus/money`, `nexus/ids` | Worked example amounts, rounding, Message IDs |
-| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups |
-| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, seed files |
+| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups, tiers, relationships, own FX, directory |
+| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, FXP and reference APIs, ETags, seed files |
 
 ```bash
 # Drunix test network with YugabyteDB, chaincode as a service
@@ -382,6 +420,10 @@ nexusctl -config gateway.json -as NexusPayMSP PutFXP @seed/fxp.json
 nexusctl -config gateway.json -as NexusPayMSP PutFXPAccount @seed/fxp-account-de.json  # and fxp-account-sg.json
 nexusctl -config gateway.json -as SourceIPSMSP PutPSP @seed/psp-de.json
 nexusctl -config gateway.json -as DestinationIPSMSP PutPSP @seed/psp-sg.json
+nexusctl -config gateway.json -as NexusPayMSP PutRelationship @seed/relationship-fxp-de.json
+nexusctl -config gateway.json -as NexusPayMSP PutSAP @seed/sap-de.json                # and sap-sg.json
+nexusctl -config gateway.json -as DestinationIPSMSP PutAddressTypes @seed/address-types-sg.json
+nexusctl -config gateway.json -as FXPMSP PutTier @seed/tier-eur.json
 nexusctl -config gateway.json -as FXPMSP PublishRate @seed/rate-de-sg.json
 
 # The gateway (both modules)
@@ -422,7 +464,7 @@ nexuspay-network/
 |---|---|---|
 | 1 | Payments: quotes, FX, fees, validation, transformation, 60-second window, status reports, FXP notifications | done |
 | 2 | Proxy and account lookups (acmt.023 / acmt.024) | done |
-| 3 | Reference data APIs, FXP tiers and PSP relationships, rates by IA account, PSPs' own FX | planned |
+| 3 | Reference data APIs, FXP tiers and PSP relationships, rates by IA account, PSPs' own FX | done |
 | 4 | Investigations: pacs.028 status requests, camt.056 / camt.029, returns, overdue NORM payments | planned |
 | 5 | Operations: camt.054, transaction lists, track and trace, FXP reports | planned |
 

@@ -150,6 +150,91 @@ func (NexusPay) GetPayment(ctx contractapi.TransactionContextInterface, uetr str
 	return run(ctx, "GetPayment", uetr)
 }
 
+// PutTier creates or replaces the calling FXP's tier improvement.
+func (NexusPay) PutTier(ctx contractapi.TransactionContextInterface, tierJSON string) (string, error) {
+	return run(ctx, "PutTier", tierJSON)
+}
+
+// WithdrawTier withdraws one of the calling FXP's tiers.
+func (NexusPay) WithdrawTier(ctx contractapi.TransactionContextInterface, tierID string) (string, error) {
+	return run(ctx, "WithdrawTier", tierID)
+}
+
+// GetTier returns one of the calling FXP's tiers.
+func (NexusPay) GetTier(ctx contractapi.TransactionContextInterface, tierID string) (string, error) {
+	return run(ctx, "GetTier", tierID)
+}
+
+// ListTiers lists the calling FXP's tiers ("true" for history).
+func (NexusPay) ListTiers(ctx contractapi.TransactionContextInterface, includeExpired string) (string, error) {
+	return run(ctx, "ListTiers", includeExpired)
+}
+
+// PutRelationship creates an FXP–PSP relationship (hub).
+func (NexusPay) PutRelationship(ctx contractapi.TransactionContextInterface, relationshipJSON string) (string, error) {
+	return run(ctx, "PutRelationship", relationshipJSON)
+}
+
+// EndRelationship ends an FXP–PSP relationship (hub).
+func (NexusPay) EndRelationship(ctx contractapi.TransactionContextInterface, relationshipJSON string) (string, error) {
+	return run(ctx, "EndRelationship", relationshipJSON)
+}
+
+// SetPSPImprovement sets the calling FXP's improvement for a PSP.
+func (NexusPay) SetPSPImprovement(ctx contractapi.TransactionContextInterface, relationshipJSON string) (string, error) {
+	return run(ctx, "SetPSPImprovement", relationshipJSON)
+}
+
+// GetRelationship returns the calling FXP's relationship with a PSP.
+func (NexusPay) GetRelationship(ctx contractapi.TransactionContextInterface, pspJSON string) (string, error) {
+	return run(ctx, "GetRelationship", pspJSON)
+}
+
+// ListRelationships lists an FXP's relationships (empty: the caller's).
+func (NexusPay) ListRelationships(ctx contractapi.TransactionContextInterface, fxpMSP string) (string, error) {
+	return run(ctx, "ListRelationships", fxpMSP)
+}
+
+// ListRates lists the calling FXP's rates ("true" for history).
+func (NexusPay) ListRates(ctx contractapi.TransactionContextInterface, includeExpired string) (string, error) {
+	return run(ctx, "ListRates", includeExpired)
+}
+
+// WithdrawRateByID withdraws one of the calling FXP's live rates.
+func (NexusPay) WithdrawRateByID(ctx contractapi.TransactionContextInterface, rateID string) (string, error) {
+	return run(ctx, "WithdrawRateByID", rateID)
+}
+
+// PutAddressTypes replaces a country's address types (its IPS or the hub).
+func (NexusPay) PutAddressTypes(ctx contractapi.TransactionContextInterface, addressTypesJSON string) (string, error) {
+	return run(ctx, "PutAddressTypes", addressTypesJSON)
+}
+
+// GetAddressTypes returns a country's address types and inputs.
+func (NexusPay) GetAddressTypes(ctx contractapi.TransactionContextInterface, countryCode string) (string, error) {
+	return run(ctx, "GetAddressTypes", countryCode)
+}
+
+// PutSAP registers a Settlement Access Provider (hub).
+func (NexusPay) PutSAP(ctx contractapi.TransactionContextInterface, sapJSON string) (string, error) {
+	return run(ctx, "PutSAP", sapJSON)
+}
+
+// ListInstitutions returns the PSP, FXP and SAP directory.
+func (NexusPay) ListInstitutions(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "ListInstitutions")
+}
+
+// PutOwnFXAccount registers a Source PSP's own-FX account at a Destination SAP.
+func (NexusPay) PutOwnFXAccount(ctx contractapi.TransactionContextInterface, accountJSON string) (string, error) {
+	return run(ctx, "PutOwnFXAccount", accountJSON)
+}
+
+// FeesAndAmounts computes amounts for a PSP's own rate (stateless).
+func (NexusPay) FeesAndAmounts(ctx contractapi.TransactionContextInterface, requestJSON string) (string, error) {
+	return run(ctx, "FeesAndAmounts", requestJSON)
+}
+
 // store adapts the Fabric stub to model.Store.
 type store struct{ stub shim.ChaincodeStubInterface }
 
