@@ -95,6 +95,42 @@ Organizations:
         Type: Signature
         Rule: "OR('FXPMSP.peer')"
 
+  - &SourceSAP
+    Name: SourceSAPMSP
+    ID: SourceSAPMSP
+    MSPDir: ../build/organizations/peerOrganizations/sourcesap.example/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('SourceSAPMSP.admin', 'SourceSAPMSP.peer', 'SourceSAPMSP.client')"
+      Writers:
+        Type: Signature
+        Rule: "OR('SourceSAPMSP.admin', 'SourceSAPMSP.client')"
+      Admins:
+        Type: Signature
+        Rule: "OR('SourceSAPMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('SourceSAPMSP.peer')"
+
+  - &DestinationSAP
+    Name: DestinationSAPMSP
+    ID: DestinationSAPMSP
+    MSPDir: ../build/organizations/peerOrganizations/destinationsap.example/msp
+    Policies:
+      Readers:
+        Type: Signature
+        Rule: "OR('DestinationSAPMSP.admin', 'DestinationSAPMSP.peer', 'DestinationSAPMSP.client')"
+      Writers:
+        Type: Signature
+        Rule: "OR('DestinationSAPMSP.admin', 'DestinationSAPMSP.client')"
+      Admins:
+        Type: Signature
+        Rule: "OR('DestinationSAPMSP.admin')"
+      Endorsement:
+        Type: Signature
+        Rule: "OR('DestinationSAPMSP.peer')"
+
 Capabilities:
   Channel: &ChannelCapabilities
     V2_0: true
@@ -115,7 +151,7 @@ Application: &ApplicationDefaults
     Admins:
       Type: ImplicitMeta
       Rule: "MAJORITY Admins"
-    # Chaincode definitions need a majority of the four organisations.
+    # Chaincode definitions need a majority of the six organisations.
     LifecycleEndorsement:
       Type: ImplicitMeta
       Rule: "MAJORITY Endorsement"
@@ -163,7 +199,7 @@ Channel: &ChannelDefaults
     <<: *ChannelCapabilities
 
 Profiles:
-  # One application channel, "nexuspay", shared by the four organisations.
+  # One application channel, "nexuspay", shared by the six organisations.
   NexusPayChannel:
     <<: *ChannelDefaults
     Orderer:
@@ -193,4 +229,6 @@ Profiles:
         - *SourceIPS
         - *DestinationIPS
         - *FXP
+        - *SourceSAP
+        - *DestinationSAP
       Capabilities: *ApplicationCapabilities

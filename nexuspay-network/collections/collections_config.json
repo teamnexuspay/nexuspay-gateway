@@ -1,0 +1,20 @@
+[
+  {
+    "name": "pdc_SourceIPSMSP",
+    "policy": "OR('SourceIPSMSP.member', 'NexusPayMSP.member')",
+    "requiredPeerCount": 1,
+    "maxPeerCount": 3,
+    "blockToLive": 0,
+    "memberOnlyRead": true,
+    "memberOnlyWrite": false
+  },
+  {
+    "name": "pdc_DestinationIPSMSP",
+    "policy": "OR('DestinationIPSMSP.member', 'NexusPayMSP.member')",
+    "requiredPeerCount": 1,
+    "maxPeerCount": 3,
+    "blockToLive": 0,
+    "memberOnlyRead": true,
+    "memberOnlyWrite": false
+  }
+]
