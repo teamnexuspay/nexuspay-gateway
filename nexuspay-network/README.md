@@ -6,7 +6,7 @@
 
 Part of the **NexusPay** proof of concept: a multilateral instant cross-border payment scheme that implements the BIS Innovation Hub **Project Nexus** specification on **Hyperledger Fabric**. Drunix's own code in this repository is unchanged; everything NexusPay-specific is in this folder.
 
-**Status:** phase 1 of 5 implemented (payments) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
+**Status:** phases 1–2 of 5 implemented (payments, lookups) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
 
 ---
 
@@ -59,7 +59,7 @@ If the Destination IPS does not answer a **HIGH** priority payment within its wi
 
 ```mermaid
 flowchart LR
-  SIPS[Source IPS] -- "M2 pacs.008, quotes" --> SRC
+  SIPS[Source IPS] -- "M2 pacs.008, acmt.023, quotes" --> SRC
   FXP[FX Provider] -- "M8 rates" --> SRC
   subgraph GW["NexusPay gateway (Go, stateless)"]
     SRC[gateway/source]
@@ -70,9 +70,9 @@ flowchart LR
   DST -- "submit / evaluate, ExpireDue every 1 s" --> CC
   CC[("nexuspay chaincode on Drunix peers, YugabyteDB state")] -- "chaincode events" --> SRC
   CC -- "chaincode events" --> DST
-  DST -- "M4 pacs.008, camt.056" --> DIPS[Destination IPS]
-  DIPS -- "M4 pacs.002" --> DST
-  SRC -- "M2 pacs.002, admi.002" --> SIPS
+  DST -- "M4 pacs.008, camt.056, acmt.023" --> DIPS[Destination IPS]
+  DIPS -- "M4 pacs.002, acmt.024" --> DST
+  SRC -- "M2 pacs.002, acmt.024, admi.002" --> SIPS
   SRC -- "M9 PAYMENT_COMPLETED" --> FXP
 ```
 
@@ -98,6 +98,33 @@ The gateways hold **no database and no business rule**. Payments, quotes, lookup
 | `cmd/nexusctl` | Admin CLI: calls any chaincode function as one of the configured identities |
 
 **Participants' databases are their own business.** The contract between the hub and each participant is the set of ISO 20022 messages and JSON APIs below. The hub never reads or writes a participant's database. YugabyteDB here is Drunix's **ledger state database** (Drunix's SQL state DB support), not a gateway database.
+
+### 2.3 Proxy and account resolution (acmt.023 / acmt.024)
+
+Before the Sender approves, the Source PSP resolves the Recipient through its IPS. A proxy (such as a mobile number) goes to the destination country's proxy directory. When the Recipient's PSP verifies accounts, the account the directory returns is then sent to that PSP for verification. The answer comes back as one acmt.024.
+
+```mermaid
+sequenceDiagram
+    participant SI as Source IPS
+    participant SG as Source Gateway
+    participant L as nexuspay chaincode
+    participant DG as Destination Gateway
+    participant DI as Destination IPS (directory / PSPs)
+    SI->>SG: POST /v1/iso20022/acmt023
+    SG->>L: SubmitLookup
+    L-->>DG: event: acmt.023 (Assignee = proxy directory)
+    DG->>DI: POST /iso20022/acmt023
+    DI->>DG: POST /v1/iso20022/acmt024 (resolved account)
+    DG->>L: RecordLookupReport
+    alt Destination PSP verifies accounts
+        L-->>DG: event: acmt.023 (Assignee = Destination PSP, account instead of proxy)
+        DG->>DI: POST /iso20022/acmt023
+        DI->>DG: POST /v1/iso20022/acmt024 (verified name)
+        DG->>L: RecordLookupReport
+    end
+    L-->>SG: event: acmt.024 for the Source IPS
+    SG->>SI: POST /iso20022/acmt024
+```
 
 ## 3. Network
 
@@ -136,7 +163,9 @@ All calls use **mTLS**. The SHA-256 fingerprint of the client certificate select
 | Endpoint | Module | Caller | Message | Chaincode |
 |---|---|---|---|---|
 | `POST /v1/iso20022/pacs008` | source | Source IPS | `pacs.008.001.13` (inbound XSD) | `SubmitPayment` |
+| `POST /v1/iso20022/acmt023` | source | Source IPS | `acmt.023.001.04` | `SubmitLookup` |
 | `POST /v1/iso20022/pacs002` | destination | Destination IPS | `pacs.002.001.15` | `RecordStatus` |
+| `POST /v1/iso20022/acmt024` | destination | Destination IPS (for its directory and PSPs) | `acmt.024.001.04` | `RecordLookupReport` |
 | `POST /v1/iso20022/admi002` | both | either IPS | `admi.002.001.01`: the IPS rejects a message the hub delivered | logged for operations |
 
 How a submission is answered (spec 11.6.1, 11.8.3):
@@ -149,7 +178,7 @@ How a submission is answered (spec 11.6.1, 11.8.3):
 | Ledger unavailable | `503`: send again (Message IDs are deduplicated) |
 | Accepted | `202 {"status":"ACCEPTED_FOR_PROCESSING","reference":"<MsgId>"}` once the transaction is committed. This is not business acceptance. |
 | Then fails a technical check | `admi.002` back to the sender (`FF02` usage rule, `AG09` correlation failure) |
-| Then a negative business outcome | `pacs.002 RJCT` |
+| Then a negative business outcome | `pacs.002 RJCT` or a negative `acmt.024` |
 
 ### 4.2 Messages the hub delivers
 
@@ -161,6 +190,8 @@ Every delivery is an HTTPS POST to the participant's `endpoint` from the config,
 | `pacs.002` | Source IPS | `/iso20022/pacs002` | Final status (ACCC, RJCT, BLCK; ACWP shown as ACCC) or a Nexus rejection |
 | `pacs.002 ACCC` (leg 5) | Destination IPS | `/iso20022/pacs002` | HIGH payment accepted in time: Nexus confirms to the destination |
 | `camt.056` (DS24) | Destination IPS | `/iso20022/camt056` | HIGH payment timed out |
+| `acmt.023` (destination leg) | Destination IPS | `/iso20022/acmt023` | Lookup forwarded to the directory or the Destination PSP |
+| `acmt.024` | Source IPS | `/iso20022/acmt024` | Lookup answered (or negative from the hub) |
 | `admi.002` | the sender | `/iso20022/admi002` | Technical rejection |
 | `PAYMENT_COMPLETED` (JSON) | FXP | `/v1/nexus/payment-notifications` | A payment that used its quote was accepted |
 
@@ -184,15 +215,17 @@ The FXP notification (spec 11.11) is signed with **HMAC-SHA256** per RFC 9421: `
 | Function | Caller | What it does |
 |---|---|---|
 | `Configure` | operator, once | Records the hub organisation |
-| `PutCountry` | hub | Country reference data: currencies, IPS MSP and BIC, clearing system code, gateway BIC, min/max amounts, HIGH support, timeouts, destination fee formulas (one IPS per country) |
+| `PutCountry` | hub | Country reference data: currencies, IPS MSP and BIC, clearing system code, gateway BIC, min/max amounts, HIGH support, timeouts, destination fee formulas, `proxyTypes`, `proxyDirectoryAgent` (one IPS per country) |
 | `PutFXP`, `PutFXPAccount` | hub | Register an FXP and its accounts at the SAPs (the intermediary agents a pacs.008 must name) |
-| `PutPSP` | hub or the country's IPS | Onboard a PSP (only active PSPs can send or receive) |
+| `PutPSP` | hub or the country's IPS | Onboard a PSP (only active PSPs can send or receive); `accountResolution` if it answers acmt.023 |
 | `PublishRate`, `WithdrawRate` | FXP | Base rate per corridor (exactly 8 decimals); history is kept, a withdrawal is a new state |
 | `CreateQuotes` | source IPS | One quote per eligible FXP, valid 600 s against block time, capped to both countries' maximums |
 | `SubmitPayment` | source IPS | The source pacs.008 (transient field `pacs008`): section 5.2 |
 | `RecordStatus` | destination IPS | The destination pacs.002 (transient field `pacs002`): first response wins; PDNG only for NORM; ACWP shown to the source as ACCC; FctvIntrBkSttlmDt required for ACCC/ACWP and absent for RJCT |
-| `ExpireDue` | hub (destination gateway, every second) | Payments past their window: HIGH → camt.056 DS24 + RJCT AB05; NORM → overdue |
-| `GetCountry`, `ListCountries`, `GetQuote`, `GetFeeFormula`, `GetPayment`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
+| `ExpireDue` | hub (destination gateway, every second) | Payments past their window: HIGH → camt.056 DS24 + RJCT AB05; NORM → overdue; lookups → negative acmt.024 NORR |
+| `SubmitLookup` | source IPS | The acmt.023 (transient field `acmt023`): section 5.4 |
+| `RecordLookupReport` | destination IPS | The acmt.024 (transient field `acmt024`): section 5.4 |
+| `GetCountry`, `ListCountries`, `GetQuote`, `GetFeeFormula`, `GetPayment`, `GetLookup`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
 
 ### 5.2 Payment rules, in order
 
@@ -231,7 +264,7 @@ The FXP notification (spec 11.11) is signed with **HMAC-SHA256** per RFC 9421: `
 - `InstgAgt` set to the Destination SAP and `InstdAgt` to the creditor agent.
 - Elements the outbound profile does not allow are removed, children are put in schema order, and the result is validated against the outbound XSD.
 
-A `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets `admi.002 FF02` to the Destination IPS. A pacs.002 that matches no open payment gets `admi.002 AG09`.
+A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets `admi.002 FF02` to the Destination IPS, and also `pacs.002 RJCT DS28` to the Source IPS (spec 11.6.1). A pacs.002 that matches no open payment gets `admi.002 AG09`.
 
 ### 5.3 The 60-second window
 
@@ -246,7 +279,36 @@ A `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets `admi.002 
 | NORM | `PDNG` allowed and recorded (not forwarded); past the window → `overdue` flag and event for investigation (phase 4) |
 | Several timers | Concurrent `ExpireDue` calls on the same payment conflict at commit; only one takes effect |
 
-### 5.4 Keys and events
+### 5.4 Lookup rules
+
+**Technical (admi.002 FF02 to the Source IPS):**
+- `Assgnmt/MsgId`: type `AC23`, today or yesterday, IPS sender, not reused.
+- `Vrfctn/Id` is YYYYMMDD + the IPS BIC-11 + the PSP BIC-11 + 5 characters.
+- The destination country is set in `Vrfctn/PtyAndAcctId/Agt/FinInstnId/PstlAdr/Ctry`.
+- No `Pty/Nm` (name comparison is not supported).
+- A non-IBAN account needs an institution.
+
+**Negative acmt.024 to the Source IPS:**
+
+| Code | When |
+|---|---|
+| `DUPL` | Verification ID already used: the original answer stands, no new lookup |
+| `RC03` | Source PSP not an active onboarded PSP |
+| `AGNT` | Unknown destination country, or the source country itself |
+| `FF01` | Proxy type not accepted by the destination (`proxyTypes`) |
+| `RC04` / `BNOR` | Destination PSP unknown / not active |
+| `AB08` | Account lookup at a PSP that does not verify accounts |
+| `NORR` | Nobody answered within the destination's window |
+| `DS28` | The destination's acmt.024 broke a usage rule (it also gets admi.002 FF02) |
+
+**Routing (only the assignment changes, spec 11.6.3):**
+- The destination-leg acmt.023 has a new Message ID from the destination gateway. The Source PSP is kept as `FrstAgt`, the gateway becomes `Assgnr`, and the `Assgne` is the directory (`proxyDirectoryAgent`, default the IPS) or the PSP, with the requesting country.
+- For account verification after a proxy is resolved, the resolved account and PSP replace the proxy.
+- The acmt.024 to the source keeps the report unchanged; only `Assgnr` (gateway) and `Assgne` (Source PSP) change.
+- **Names are never masked or changed by the hub.** The real name in `Pty/Nm` goes to the Source PSP for screening. Masking the display name in `Acct/Nm` is up to the directory or PSP that supplies it. *Note:* the contract sample `acmt.024.001.04_outbound.xml` shows a masked `Pty/Nm`; the code follows the spec text (11.2.3 step 4).
+- The ledger keeps only the outcome and a SHA-256 of the resolved PSP and account.
+
+### 5.5 Keys and events
 
 | Key | Contents |
 |---|---|
@@ -256,10 +318,11 @@ A `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets `admi.002 
 | `payment~<uetr>` | Public payment record with history and message hashes |
 | `msgid~<sender>~<msgId>` | Replay protection |
 | `deadline~<ms>~<uetr>` | Timer index |
+| `lookup~<verificationId>`, `ldeadline~<ms>~<id>` | Lookups and their timer index |
 | `msg~<msgId>` in `pdc_<IPS MSP>` | Full ISO 20022 messages (private) |
 
 A transaction emits at most one chaincode event, `nexuspay`. It is JSON with `type` and `txId`, plus:
-- `deliveries[]`: `to` (MSP), `role` (`source`/`destination`), `kind` (`pacs.008`, `pacs.002`, `camt.056`, `admi.002`), `key` (Message ID for `GetOutbound`) and `uetr`.
+- `deliveries[]`: `to` (MSP), `role` (`source`/`destination`), `kind` (`pacs.008`, `pacs.002`, `camt.056`, `acmt.023`, `acmt.024`, `admi.002`), `key` (Message ID for `GetOutbound`) and `uetr`.
 - `notifications[]` for FXPs.
 - `overdue[]`: UETRs of NORM payments past their window.
 
@@ -300,8 +363,8 @@ go build ./...
 | `nexus/xsd` | Validator vs libxml2 corpus, parser hardening |
 | `nexus/iso` | Transformations and builders against the contract samples |
 | `nexus/money`, `nexus/ids` | Worked example amounts, rounding, Message IDs |
-| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement |
-| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, seed files |
+| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups |
+| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, seed files |
 
 ```bash
 # Drunix test network with YugabyteDB, chaincode as a service
@@ -358,7 +421,7 @@ nexuspay-network/
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Payments: quotes, FX, fees, validation, transformation, 60-second window, status reports, FXP notifications | done |
-| 2 | Proxy and account lookups (acmt.023 / acmt.024) | planned |
+| 2 | Proxy and account lookups (acmt.023 / acmt.024) | done |
 | 3 | Reference data APIs, FXP tiers and PSP relationships, rates by IA account, PSPs' own FX | planned |
 | 4 | Investigations: pacs.028 status requests, camt.056 / camt.029, returns, overdue NORM payments | planned |
 | 5 | Operations: camt.054, transaction lists, track and trace, FXP reports | planned |

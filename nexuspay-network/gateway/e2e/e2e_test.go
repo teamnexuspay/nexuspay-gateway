@@ -450,3 +450,33 @@ func TestSeedFiles(t *testing.T) {
 	run(sg, "PutPSP", "psp-sg.json")
 	run(fxp, "PublishRate", "rate-de-sg.json")
 }
+
+// TestProxyLookupEndToEnd: acmt.023 from the Source IPS reaches the Destination IPS (the proxy
+// directory), whose acmt.024 comes back to the Source IPS.
+func TestProxyLookupEndToEnd(t *testing.T) {
+	e := setup(t)
+	code, b := e.call(de, "POST", "/v1/iso20022/acmt023", "application/xml", []byte(sample(t, "acmt.023.001.04_inbound.xml")))
+	if code != http.StatusAccepted || !strings.Contains(string(b), "20261128NXAC23100000001SIPSDEFFXXXX") {
+		t.Fatalf("%d %s", code, b)
+	}
+	req := e.sg.wait(t, "/iso20022/acmt023", 1)
+	root, err := xsd.Validate(xsd.Acmt023Out, req.Body)
+	e.must(err)
+	if a := iso.ReadAcmt023(root); a.Assignee != "DIPSSGSGXXX" || a.ProxyType != "MBNO" {
+		t.Fatalf("%+v", a)
+	}
+	code, b = e.call(sg, "POST", "/v1/iso20022/acmt024", "application/xml", []byte(sample(t, "acmt.024.001.04_inbound.xml")))
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %s", code, b)
+	}
+	rep := e.de.wait(t, "/iso20022/acmt024", 1)
+	root, err = xsd.Validate(xsd.Acmt024Out, rep.Body)
+	e.must(err)
+	if r := iso.ReadAcmt024(root); !r.Verified || r.Assignee != "SRCPDEFFXXX" || r.Agent.BIC != "DSTPSGSGXXX" {
+		t.Fatalf("%+v", r)
+	}
+	// Role check: the Destination IPS may not start lookups through the source module.
+	if code, _ = e.call(sg, "POST", "/v1/iso20022/acmt023", "application/xml", []byte(sample(t, "acmt.023.001.04_inbound.xml"))); code != 403 {
+		t.Fatal(code)
+	}
+}

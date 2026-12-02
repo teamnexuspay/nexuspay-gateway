@@ -100,13 +100,20 @@ type Result struct {
 const (
 	transientPacs008 = "pacs008"
 	transientPacs002 = "pacs002"
+	transientAcmt023 = "acmt023"
+	transientAcmt024 = "acmt024"
 	statusTechnical  = "TECHNICAL_REJECT"
 )
 
 // TransientKey names the transient field a submission carries its XML in.
 func TransientKey(kind string) string {
-	if kind == "pacs.002" {
+	switch kind {
+	case "pacs.002":
 		return transientPacs002
+	case "acmt.023":
+		return transientAcmt023
+	case "acmt.024":
+		return transientAcmt024
 	}
 	return transientPacs008
 }
@@ -406,23 +413,43 @@ func RecordStatus(c *Ctx) (Result, error) {
 	if !found || pay.DestinationIPS != c.Caller || pay.DestMsgID != s.OrgnlMsgID || pay.Status.Final() {
 		return technical("AG09", "Correlation: OrgnlUETR / OrgnlMsgId match no outstanding pacs.008")
 	}
+	src, err := GetCountry(c, pay.SourceCountry)
+	if err != nil {
+		return Result{}, err
+	}
+	// A correlated pacs.002 that breaks a usage rule is refused (admi.002 FF02) and also ends the
+	// payment for the Source IPS: pacs.002 RJCT DS28 (spec 11.6.1).
+	bad := func(desc string) (Result, error) {
+		res, err := technical("FF02", desc)
+		if err != nil {
+			return Result{}, err
+		}
+		pay.step(Rejected, c.Now, "DS28", s.MsgID, data)
+		if err := c.finish(ev, &pay, src, dst, "RJCT", "DS28"); err != nil {
+			return Result{}, err
+		}
+		if err := c.put(c.key("payment", pay.UETR), pay); err != nil {
+			return Result{}, err
+		}
+		return res, nil
+	}
 	switch s.Status {
 	case "ACCC", "ACWP", "PDNG", "RJCT", "BLCK":
 	default:
-		return technical("FF02", "TxSts must be ACCC, ACWP, PDNG, RJCT or BLCK")
+		return bad("TxSts must be ACCC, ACWP, PDNG, RJCT or BLCK")
 	}
 	if s.Status == "PDNG" && pay.Priority == "HIGH" {
-		return technical("FF02", "TxSts PDNG is allowed only for NORM priority")
+		return bad("TxSts PDNG is allowed only for NORM priority")
 	}
 	if s.Status == "RJCT" && s.Reason == "" {
-		return technical("FF02", "StsRsnInf/Rsn is required for RJCT")
+		return bad("StsRsnInf/Rsn is required for RJCT")
 	}
 	accept := s.Status == "ACCC" || s.Status == "ACWP"
 	if accept && s.SettleDt == "" {
-		return technical("FF02", "FctvIntrBkSttlmDt is required for ACCC and ACWP")
+		return bad("FctvIntrBkSttlmDt is required for ACCC and ACWP")
 	}
 	if s.Status == "RJCT" && s.SettleDt != "" {
-		return technical("FF02", "FctvIntrBkSttlmDt must be absent for RJCT")
+		return bad("FctvIntrBkSttlmDt must be absent for RJCT")
 	}
 	if err := c.S.PutState(c.key("msgid", mid.Sender, s.MsgID), []byte(pay.UETR)); err != nil {
 		return Result{}, err
@@ -439,10 +466,6 @@ func RecordStatus(c *Ctx) (Result, error) {
 		return Result{UETR: pay.UETR, Status: string(TimedOut), Reason: "AB05", Event: ev}, nil
 	}
 
-	src, err := GetCountry(c, pay.SourceCountry)
-	if err != nil {
-		return Result{}, err
-	}
 	switch s.Status {
 	case "PDNG":
 		pay.step(Pending, c.Now, s.Reason, s.MsgID, data) // recorded, not forwarded (spec 11.4)
@@ -608,6 +631,29 @@ func ExpireDue(c *Ctx, limit int) (Result, error) {
 			}
 		}
 		n++
+	}
+	// Lookups nobody answered in time: negative acmt.024, NORR.
+	if n < limit {
+		lkvs, err := c.S.ByPartialKey("ldeadline", nil, limit-n)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, kv := range lkvs {
+			id, at, err := splitLookupDeadline(kv.Key)
+			if err != nil {
+				return Result{}, err
+			}
+			if at.After(c.Now) {
+				break
+			}
+			if err := c.expireLookup(ev, id); err != nil {
+				return Result{}, err
+			}
+			if err := c.S.DelState(kv.Key); err != nil {
+				return Result{}, err
+			}
+			n++
+		}
 	}
 	return Result{Status: fmt.Sprintf("%d", n), Event: ev}, nil
 }

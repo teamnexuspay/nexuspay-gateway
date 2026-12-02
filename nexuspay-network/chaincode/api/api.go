@@ -18,6 +18,7 @@ var Functions = map[string]bool{
 	"Configure": true, "PutCountry": true, "PutFXP": true, "PutFXPAccount": true, "PutPSP": true,
 	"PublishRate": true, "WithdrawRate": true, "CreateQuotes": true,
 	"SubmitPayment": true, "RecordStatus": true, "ExpireDue": true,
+	"SubmitLookup": true, "RecordLookupReport": true, "GetLookup": false,
 	"GetCountry": false, "ListCountries": false, "GetQuote": false, "GetFeeFormula": false,
 	"GetOutbound": false, "GetPayment": false,
 }
@@ -81,6 +82,15 @@ func Invoke(c *model.Ctx, fn string, args []string) ([]byte, *model.Event, error
 		out, err = model.SubmitPayment(c)
 	case "RecordStatus":
 		out, err = model.RecordStatus(c)
+	case "SubmitLookup":
+		out, err = model.SubmitLookup(c)
+	case "RecordLookupReport":
+		out, err = model.RecordLookupReport(c)
+	case "GetLookup":
+		var s string
+		if s, err = arg(0); err == nil {
+			out, err = model.GetLookup(c, s)
+		}
 	case "ExpireDue":
 		limit := 50
 		if len(args) > 0 {

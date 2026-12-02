@@ -35,6 +35,30 @@ type Country struct {
 	HighTimeoutSec int                         `json:"highPriorityTimeoutSeconds,omitempty"`   // NHPMET, default 60
 	NormTimeoutSec int                         `json:"normalPriorityTimeoutSeconds,omitempty"` // NNPMET, default 60
 	Fees           map[string]money.FeeFormula `json:"destinationFees"`                        // by currency
+	// Proxy resolution (phase 2): the directory acmt.023 proxy lookups are assigned to (default:
+	// the IPS operator) and the proxy types the country accepts (empty: any).
+	ProxyDirectory iso.Agent `json:"proxyDirectoryAgent,omitempty"`
+	ProxyTypes     []string  `json:"proxyTypes,omitempty"`
+}
+
+// Directory is the agent proxy lookups for this country are assigned to.
+func (k Country) Directory() iso.Agent {
+	if !k.ProxyDirectory.Empty() {
+		return k.ProxyDirectory
+	}
+	return k.IPSAgent
+}
+
+func (k Country) acceptsProxy(code string) bool {
+	if len(k.ProxyTypes) == 0 {
+		return true
+	}
+	for _, t := range k.ProxyTypes {
+		if t == code {
+			return true
+		}
+	}
+	return false
 }
 
 func (k Country) has(ccy string) bool {
@@ -232,6 +256,8 @@ type PSP struct {
 	Agent   iso.Agent `json:"agent"`
 	Name    string    `json:"name"`
 	Active  bool      `json:"active"`
+	// AccountResolution: the PSP answers acmt.023 account verification (recorded at onboarding).
+	AccountResolution bool `json:"accountResolution,omitempty"`
 }
 
 // PutPSP adds or updates a PSP; the hub or the country's own IPS may do it.
@@ -247,6 +273,16 @@ func PutPSP(c *Ctx, p PSP) error {
 		return fmt.Errorf("%w: psp agent", ErrInvalid)
 	}
 	return c.put(c.key("psp", p.Country, p.Agent.Key()), p)
+}
+
+// psp returns a PSP record if it exists.
+func (c *Ctx) psp(country string, a iso.Agent) (PSP, bool, error) {
+	var p PSP
+	if a.Key() == "" {
+		return p, false, nil
+	}
+	ok, err := c.get(c.key("psp", country, a.Key()), &p)
+	return p, ok, err
 }
 
 func (c *Ctx) activePSP(country string, a iso.Agent) (bool, error) {

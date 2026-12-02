@@ -100,6 +100,21 @@ func (NexusPay) RecordStatus(ctx contractapi.TransactionContextInterface) (strin
 	return run(ctx, "RecordStatus")
 }
 
+// SubmitLookup takes the source acmt.023 from the transient field "acmt023".
+func (NexusPay) SubmitLookup(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "SubmitLookup")
+}
+
+// RecordLookupReport takes the destination acmt.024 from the transient field "acmt024".
+func (NexusPay) RecordLookupReport(ctx contractapi.TransactionContextInterface) (string, error) {
+	return run(ctx, "RecordLookupReport")
+}
+
+// GetLookup returns a lookup's public record.
+func (NexusPay) GetLookup(ctx contractapi.TransactionContextInterface, verificationID string) (string, error) {
+	return run(ctx, "GetLookup", verificationID)
+}
+
 // ExpireDue applies the 60-second window to payments past their deadline (hub).
 func (NexusPay) ExpireDue(ctx contractapi.TransactionContextInterface, limit string) (string, error) {
 	return run(ctx, "ExpireDue", limit)

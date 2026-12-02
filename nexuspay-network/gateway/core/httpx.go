@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/chaincode/model"
+	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/nexus/xsd"
 )
 
 // MaxMessage is the largest ISO 20022 message accepted (bytes).
@@ -81,4 +85,43 @@ func trimErr(err error) string {
 		s = s[:300]
 	}
 	return s
+}
+
+// SubmitISO is the common path of the ISO 20022 receiving endpoints: read, schema-check
+// (400), submit to the chaincode as the calling organisation with the XML in the transient
+// field, and answer 202 once committed (503 if the ledger is unavailable: the sender retries,
+// and Message IDs are deduplicated by the chaincode).
+func SubmitISO(w http.ResponseWriter, r *http.Request, l Ledger, log *slog.Logger, m xsd.Message, fn, kind string) {
+	b, ok := ReadXML(w, r)
+	if !ok {
+		return
+	}
+	root, err := xsd.Validate(m, b)
+	if err != nil {
+		APIError(w, http.StatusBadRequest, "TE001", "INVALID_REQUEST", err.Error())
+		return
+	}
+	ref := msgID(root)
+	if _, err := l.Submit(r.Context(), Caller(r).MSP, fn, nil, map[string][]byte{model.TransientKey(kind): b}); err != nil {
+		if IsInvalid(err) || IsForbidden(err) {
+			LedgerError(w, err)
+			return
+		}
+		log.Error(fn+" failed", "msgId", ref, "err", err)
+		APIError(w, http.StatusServiceUnavailable, "TE099", "SERVICE_UNAVAILABLE", "the ledger is unavailable; send again (Message IDs are deduplicated)")
+		return
+	}
+	Accepted(w, ref)
+}
+
+// msgID finds the Message ID of any Nexus message: GrpHdr/MsgId (pacs) or Assgnmt/MsgId (acmt, camt).
+func msgID(root *xsd.Node) string {
+	if len(root.Children) == 0 {
+		return ""
+	}
+	m := root.Children[0]
+	if v := m.Value("GrpHdr/MsgId"); v != "" {
+		return v
+	}
+	return m.Value("Assgnmt/MsgId")
 }
