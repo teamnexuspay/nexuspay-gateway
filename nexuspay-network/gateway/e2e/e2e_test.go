@@ -555,3 +555,33 @@ func TestFXPAndReferenceAPIs(t *testing.T) {
 		t.Fatalf("%d %s", code, b)
 	}
 }
+
+// TestInvestigationEndToEnd: pacs.028 from the Source IPS is answered from the ledger; a timed
+// out HIGH payment's camt.056 is answered with camt.029 by the Destination IPS.
+func TestInvestigationEndToEnd(t *testing.T) {
+	e := setup(t)
+	e.quote()
+	if code, b := e.call(de, "POST", "/v1/iso20022/pacs008", "application/xml", e.pacs008("<InstrPrty>NORM</InstrPrty>", "<InstrPrty>HIGH</InstrPrty>")); code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	e.sg.wait(t, "/iso20022/pacs008", 1)
+	if code, b := e.call(de, "POST", "/v1/iso20022/pacs028", "application/xml", []byte(sample(t, "pacs.028.001.06_inbound.xml"))); code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	st := e.de.wait(t, "/iso20022/pacs002", 1)
+	root, err := xsd.Validate(xsd.Pacs002Out, st.Body)
+	e.must(err)
+	if s := iso.ReadPacs002(root); s.Status != "PDNG" {
+		t.Fatalf("%+v", s)
+	}
+	e.advance(60 * time.Second)
+	e.sg.wait(t, "/iso20022/camt056", 1)
+	if code, b := e.call(sg, "POST", "/v1/iso20022/camt029", "application/xml", []byte(sample(t, "camt.029.001.13_inbound.xml"))); code != 202 {
+		t.Fatalf("%d %s", code, b)
+	}
+	out, err := e.ledger.Evaluate(context.Background(), hub, "GetPayment", "3f2b1c9e-7a4d-4e8b-9c1a-5d6e7f8a9b0c")
+	e.must(err)
+	if !strings.Contains(string(out), `"cancellation":"CNCL"`) {
+		t.Fatalf("%s", out)
+	}
+}

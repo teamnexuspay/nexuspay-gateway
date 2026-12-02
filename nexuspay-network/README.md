@@ -6,7 +6,7 @@
 
 Part of the **NexusPay** proof of concept: a multilateral instant cross-border payment scheme that implements the BIS Innovation Hub **Project Nexus** specification on **Hyperledger Fabric**. Drunix's own code in this repository is unchanged; everything NexusPay-specific is in this folder.
 
-**Status:** phases 1–3 of 5 implemented (payments, lookups, pricing and reference data) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
+**Status:** phases 1–4 of 5 implemented (payments, lookups, pricing and reference data, investigations) · **Owner:** NexusPay Technical Operator · **Contact:** teamnexuspay@gmail.com
 
 ---
 
@@ -54,7 +54,7 @@ sequenceDiagram
     SG->>FX: POST /v1/nexus/payment-notifications (HMAC-signed)
 ```
 
-If the Destination IPS does not answer a **HIGH** priority payment within its window (60 s from the Source PSP's acceptance time), the destination module's timer runs `ExpireDue`. The Destination IPS then gets a `camt.056` (reason `DS24`) and the Source IPS gets a `pacs.002 RJCT` (reason `AB05`), so both sides end with the same outcome. A **NORM** payment may be answered `PDNG`; one that runs past its window is flagged overdue for investigation.
+If the Destination IPS does not answer a **HIGH** priority payment within its window (60 s from the Source PSP's acceptance time), the destination module's timer runs `ExpireDue`. The Destination IPS then gets a `camt.056` (reason `DS24`) and the Source IPS gets a `pacs.002 RJCT` (reason `AB05`), so both sides end with the same outcome. A **NORM** payment may be answered `PDNG`; one that runs past its window is flagged overdue, and the investigation in section 2.5 takes over.
 ### 2.2 Architecture and modularity
 
 ```mermaid
@@ -132,6 +132,29 @@ An FXP publishes a **base rate** per corridor, keyed by its intermediary-agent (
 
 A Source PSP that holds destination currency at a Destination SAP can be **its own FXP**. It sends a pacs.008 with no `QtId`, its own rate, itself as `IntrmyAgt1`, and the registered SAP account as `IntrmyAgt2`. It gets the amounts it must show the Sender from `GET /v1/fees-and-amounts`.
 
+### 2.5 Investigations, cancellations and returns
+
+The hub chases every payment that has no final status (spec 11.4.4). It sends a `pacs.028` to the Destination IPS 4 minutes after receipt and again every 6 hours, up to 30 hours. It opens a Service Desk ticket after 1 hour of silence, or if the payment is still `PDNG` after 24 hours. The Source IPS can ask at any time with its own `pacs.028`, and the chaincode answers from the ledger. A `camt.056` sent on a HIGH timeout is answered with a `camt.029`; a refusal (`RJCR`) opens a ticket. A **return** is a new pacs.008 the other way, flagged `LclInstrm/Cd = RTR`, that references `NexusOrgnlUETR:<uetr>` in the remittance information. It is linked to the original on the ledger.
+
+```mermaid
+sequenceDiagram
+    participant SI as Source IPS
+    participant SG as Source Gateway
+    participant L as nexuspay chaincode
+    participant DG as Destination Gateway
+    participant DI as Destination IPS
+    SI->>SG: POST /v1/iso20022/pacs028 (where is my payment?)
+    SG->>L: RequestStatus
+    L-->>SG: event: pacs.002 with the ledger status (PDNG while open)
+    SG->>SI: POST /iso20022/pacs002
+    Note over L: ExpireDue: 4 min after receipt, no final status
+    L-->>DG: event: pacs.028 for the Destination IPS
+    DG->>DI: POST /iso20022/pacs028
+    DI->>DG: POST /v1/iso20022/pacs002 (final status)
+    DG->>L: RecordStatus (investigation ends)
+    Note over L: 1 h silence or 24 h PDNG: Service Desk ticket (event, ledger, log)
+```
+
 ## 3. Network
 
 ### 3.1 Organisations
@@ -170,8 +193,10 @@ All calls use **mTLS**. The SHA-256 fingerprint of the client certificate select
 |---|---|---|---|---|
 | `POST /v1/iso20022/pacs008` | source | Source IPS | `pacs.008.001.13` (inbound XSD) | `SubmitPayment` |
 | `POST /v1/iso20022/acmt023` | source | Source IPS | `acmt.023.001.04` | `SubmitLookup` |
+| `POST /v1/iso20022/pacs028` | source | Source IPS | `pacs.028.001.06` | `RequestStatus` (answered with pacs.002) |
 | `POST /v1/iso20022/pacs002` | destination | Destination IPS | `pacs.002.001.15` | `RecordStatus` |
 | `POST /v1/iso20022/acmt024` | destination | Destination IPS (for its directory and PSPs) | `acmt.024.001.04` | `RecordLookupReport` |
+| `POST /v1/iso20022/camt029` | destination | Destination IPS | `camt.029.001.13` | `RecordResolution` |
 | `POST /v1/iso20022/admi002` | both | either IPS | `admi.002.001.01`: the IPS rejects a message the hub delivered | logged for operations |
 
 How a submission is answered (spec 11.6.1, 11.8.3):
@@ -198,6 +223,8 @@ Every delivery is an HTTPS POST to the participant's `endpoint` from the config,
 | `camt.056` (DS24) | Destination IPS | `/iso20022/camt056` | HIGH payment timed out |
 | `acmt.023` (destination leg) | Destination IPS | `/iso20022/acmt023` | Lookup forwarded to the directory or the Destination PSP |
 | `acmt.024` | Source IPS | `/iso20022/acmt024` | Lookup answered (or negative from the hub) |
+| `pacs.028` | Destination IPS | `/iso20022/pacs028` | Investigation: 4 min after receipt, then every 6 h up to 30 h |
+| `pacs.002` (status) | Source IPS | `/iso20022/pacs002` | Answer to its pacs.028: ACCC, RJCT, BLCK or PDNG |
 | `admi.002` | the sender | `/iso20022/admi002` | Technical rejection |
 | `PAYMENT_COMPLETED` (JSON) | FXP | `/v1/nexus/payment-notifications` | A payment that used its quote was accepted |
 
@@ -261,6 +288,9 @@ Responses use the spec's shapes: `RateResponse` (`id`, `fxpId`, `sourceIAAccount
 | `PutSAP`, `ListInstitutions` | hub / anyone | SAP registry; the PSP, FXP and SAP directory |
 | `PutOwnFXAccount` | source country's IPS or hub | A Source PSP's account at a Destination SAP for its own FX |
 | `FeesAndAmounts` | source IPS | Amounts for a PSP's own rate (read-only) |
+| `RequestStatus` | source IPS | The pacs.028 (transient field `pacs028`): section 5.5 |
+| `RecordResolution` | destination IPS | The camt.029 (transient field `camt029`): section 5.5 |
+| `GetReturnTrace`, `ListTickets` | parties / hub and the ticket's IPS | A payment with its original or returns; Service Desk tickets |
 | `GetCountry`, `ListCountries`, `GetQuote`, `GetFeeFormula`, `GetPayment`, `GetLookup`, `GetOutbound` | parties | Reads; `GetOutbound` returns a message from the caller's own collection |
 
 ### 5.2 Payment rules, in order
@@ -312,7 +342,7 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 | HIGH, no answer | `camt.056` DS24 → Destination IPS, `pacs.002 RJCT AB05` → Source IPS, status `TIMED_OUT` |
 | HIGH, late acceptance | Treated as timed out (the late ACCC does not count) |
 | HIGH, in time | `pacs.002 ACCC` to the source, leg-5 `pacs.002 ACCC` to the destination |
-| NORM | `PDNG` allowed and recorded (not forwarded); past the window → `overdue` flag and event for investigation (phase 4) |
+| NORM | `PDNG` allowed and recorded (not forwarded); past the window → `overdue` flag and event; the investigation (section 5.5) runs until a final status |
 | Several timers | Concurrent `ExpireDue` calls on the same payment conflict at commit; only one takes effect |
 
 ### 5.4 Lookup rules
@@ -344,7 +374,23 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 - **Names are never masked or changed by the hub.** The real name in `Pty/Nm` goes to the Source PSP for screening. Masking the display name in `Acct/Nm` is up to the directory or PSP that supplies it. *Note:* the contract sample `acmt.024.001.04_outbound.xml` shows a masked `Pty/Nm`; the code follows the spec text (11.2.3 step 4).
 - The ledger keeps only the outcome and a SHA-256 of the resolved PSP and account.
 
-### 5.5 Keys and events
+### 5.5 Investigations, cancellations and returns
+
+| Rule | Value |
+|---|---|
+| First `pacs.028` to the Destination IPS | 4 minutes after receipt with no final status (`ACCC`, `RJCT`, `BLCK`) |
+| Repeats | Every 6 hours, up to 30 hours (5 in all); each is recorded in the payment history (`STATUS_REQUESTED`) |
+| Ticket `NO_RESPONSE` | Still no pacs.002 at all after 1 hour |
+| Ticket `STILL_PENDING` | Still `PDNG` after 24 hours |
+| Tickets | In the `nexuspay` event (`tickets[]`), on the ledger (`ticket~<uetr>~<reason>`, `ListTickets`: the hub sees all, an IPS its own), logged by the destination module and passed to an optional `Tickets` hook |
+| End | A final status deletes the investigation; the timer index is `invest~<ms>~<uetr>` |
+| Source `pacs.028` | `MsgId` type `PS28`, IPS sender, not reused (else admi.002 FF02); the UETR must be one of this IPS's payments (else AG09); answered with a pacs.002 built from the ledger: `ACCC` (with settlement date), `RJCT`/`BLCK` (with reason), `PDNG` while open |
+| `camt.029` | `Assgnmt/Id` type `CA29`, IPS sender; must match a TIMED_OUT payment of this IPS with no resolution yet (else AG09); `Sts/Conf` `CNCL` (cancelled), `PDCR` (pending), `RJCR` (refused: ticket `CANCELLATION_REFUSED`) |
+| Returns | `LclInstrm/Cd = RTR` and `NexusOrgnlUETR:<uetr>` in `RmtInf/Ustrd` or `Strd/AddtlRmtInf`; linked (`returnOf` / `returns`) when the original was ACCEPTED in the opposite direction, otherwise kept as an unmatched reference; a return is never rejected for its reference. `GetReturnTrace` shows both legs and the FX difference |
+
+The timers read committed state, so `ExpireDue` never investigates a payment it changed earlier in the same transaction; that payment waits for the next run.
+
+### 5.6 Keys and events
 
 | Key | Contents |
 |---|---|
@@ -357,12 +403,14 @@ A correlated `pacs.002` that breaks a usage rule (for example PDNG on HIGH) gets
 | `lookup~<verificationId>`, `ldeadline~<ms>~<id>` | Lookups and their timer index |
 | `tier~<fxp>~<ccy>~<threshold>` / `tierhist~<id>`, `rel~<fxp>~<psp>` | Tiers, relationships |
 | `addrtypes~<country>`, `sap~<country>~<agent>`, `ownfx~<country>~<psp>~<dstCountry>~<ccy>` | Address types, SAPs, own-FX accounts |
+| `invest~<ms>~<uetr>`, `ticket~<uetr>~<reason>` | Investigation timer index, Service Desk tickets |
 | `msg~<msgId>` in `pdc_<IPS MSP>` | Full ISO 20022 messages (private) |
 
 A transaction emits at most one chaincode event, `nexuspay`. It is JSON with `type` and `txId`, plus:
-- `deliveries[]`: `to` (MSP), `role` (`source`/`destination`), `kind` (`pacs.008`, `pacs.002`, `camt.056`, `acmt.023`, `acmt.024`, `admi.002`), `key` (Message ID for `GetOutbound`) and `uetr`.
+- `deliveries[]`: `to` (MSP), `role` (`source`/`destination`), `kind` (`pacs.008`, `pacs.002`, `camt.056`, `acmt.023`, `acmt.024`, `pacs.028`, `admi.002`), `key` (Message ID for `GetOutbound`) and `uetr`.
 - `notifications[]` for FXPs.
 - `overdue[]`: UETRs of NORM payments past their window.
+- `tickets[]`: Service Desk tickets (`uetr`, `for`, `reason`, `at`).
 
 ## 6. Data contract
 
@@ -401,8 +449,8 @@ go build ./...
 | `nexus/xsd` | Validator vs libxml2 corpus, parser hardening |
 | `nexus/iso` | Transformations and builders against the contract samples |
 | `nexus/money`, `nexus/ids` | Worked example amounts, rounding, Message IDs |
-| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups, tiers, relationships, own FX, directory |
-| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, FXP and reference APIs, ETags, seed files |
+| `chaincode/model` | Every rule and reject code, the 60-second window, replays, private data placement, lookups, tiers, relationships, own FX, directory, pacs.028 both ways, investigation schedule and tickets, camt.029, returns |
+| `gateway/e2e` | Both modules over HTTPS with mTLS against the real chaincode logic: worked example end to end, HIGH timeout, refusals, proxy lookup, FXP and reference APIs, ETags, pacs.028 and camt.029, seed files |
 
 ```bash
 # Drunix test network with YugabyteDB, chaincode as a service
@@ -465,7 +513,7 @@ nexuspay-network/
 | 1 | Payments: quotes, FX, fees, validation, transformation, 60-second window, status reports, FXP notifications | done |
 | 2 | Proxy and account lookups (acmt.023 / acmt.024) | done |
 | 3 | Reference data APIs, FXP tiers and PSP relationships, rates by IA account, PSPs' own FX | done |
-| 4 | Investigations: pacs.028 status requests, camt.056 / camt.029, returns, overdue NORM payments | planned |
+| 4 | Investigations: pacs.028 status requests, camt.056 / camt.029, returns, overdue NORM payments | done |
 | 5 | Operations: camt.054, transaction lists, track and trace, FXP reports | planned |
 
 **Not verified yet.**

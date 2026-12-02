@@ -4,6 +4,7 @@ package iso
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/teamnexuspay/nexuspay-gateway/nexuspay-network/nexus/ids"
@@ -33,6 +34,32 @@ type Pacs008 struct {
 	IntrmyAgt1, IntrmyAgt2, FXAgent           Agent
 	IntrmyAgt1Acct, IntrmyAgt2Acct, CdtrAcct  Account
 	DebtorName, CreditorName                  string // personal data: never written to shared ledger state
+	LocalInstrument                           string // PmtTpInf/LclInstrm/Cd: INST, RTR (a return) or POS
+	OriginalUETR                              string // a return's "NexusOrgnlUETR:<uuid>" reference, if any
+}
+
+// returnRef finds "NexusOrgnlUETR:<uuid>" in the remittance information (spec 11.4.4).
+func returnRef(t *xsd.Node) string {
+	var texts []string
+	r := t.Child("RmtInf")
+	if r == nil {
+		return ""
+	}
+	texts = append(texts, r.Value("Ustrd"))
+	for _, s := range r.All("Strd") {
+		for _, a := range s.All("AddtlRmtInf") {
+			texts = append(texts, a.Text)
+		}
+	}
+	for _, x := range texts {
+		if i := strings.Index(x, "NexusOrgnlUETR:"); i >= 0 {
+			v := strings.TrimSpace(x[i+len("NexusOrgnlUETR:"):])
+			if f := strings.Fields(v); len(f) > 0 {
+				return strings.ToLower(f[0])
+			}
+		}
+	}
+	return ""
 }
 
 func tx008(root *xsd.Node) *xsd.Node { return root.Find("FIToFICstmrCdtTrf/CdtTrfTxInf") }
@@ -58,6 +85,7 @@ func ReadPacs008(root *xsd.Node) Pacs008 {
 		IntrmyAgt1Acct: ReadAccount(t.Child("IntrmyAgt1Acct")), IntrmyAgt2Acct: ReadAccount(t.Child("IntrmyAgt2Acct")),
 		CdtrAcct:   ReadAccount(t.Child("CdtrAcct")),
 		DebtorName: t.Value("Dbtr/Nm"), CreditorName: t.Value("Cdtr/Nm"),
+		LocalInstrument: t.Value("PmtTpInf/LclInstrm/Cd"), OriginalUETR: returnRef(t),
 	}
 	for _, c := range t.All("ChrgsInf") {
 		p.Charges = append(p.Charges, Charge{Amount: c.Value("Amt"), Currency: c.Find("Amt").Attr("Ccy"), Agent: ReadAgent(c.Child("Agt"))})

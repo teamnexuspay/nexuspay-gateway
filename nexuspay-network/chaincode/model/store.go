@@ -166,7 +166,16 @@ type Event struct {
 	TxID          string            `json:"txId"`
 	Deliveries    []Delivery        `json:"deliveries,omitempty"`
 	Notifications []FXPNotification `json:"notifications,omitempty"`
-	Overdue       []string          `json:"overdue,omitempty"` // UETRs of NORM payments past their window (phase 4 investigates)
+	Overdue       []string          `json:"overdue,omitempty"` // UETRs of NORM payments past their window
+	Tickets       []Ticket          `json:"tickets,omitempty"` // Service Desk tickets raised (spec 11.4.4)
+}
+
+// Ticket is a Service Desk case the hub raises for an IPS operator (no personal data).
+type Ticket struct {
+	UETR   string    `json:"uetr"`
+	For    string    `json:"for"`    // MSP ID of the IPS that must act
+	Reason string    `json:"reason"` // NO_RESPONSE, STILL_PENDING, CANCELLATION_REFUSED, DELIVERY_FAILED
+	At     time.Time `json:"at"`
 }
 
 // EventName is the chaincode event name the gateways subscribe to.
